@@ -67,10 +67,13 @@ jobs:
           sleep 5
           pwsh -File tools/kaiser_copia.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros > copia.log 2>&1 &
           fin=$(( $(date +%s) + MINUTOS * 60 + 60 ))
-          while [ "$(date +%s)" -lt "$fin" ] && jobs %1 %2 >/dev/null 2>&1; do
-            sleep 900
-            guardar
-            tail -n 3 radar.log copia.log
+          ultimo=$(date +%s)
+          while [ "$(date +%s)" -lt "$fin" ] && [ -n "$(jobs -r)" ]; do
+            sleep 30
+            if [ $(( $(date +%s) - ultimo )) -ge 900 ]; then
+              guardar; ultimo=$(date +%s)
+              tail -n 3 radar.log copia.log
+            fi
           done
           wait || true
           guardar
