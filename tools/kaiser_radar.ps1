@@ -18,7 +18,7 @@ $WSOL = 'So11111111111111111111111111111111111111112'
 $ESTABLES = @('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCdhcBSwNYb')
 
 # Clave de Helius (sin imprimirla nunca)
-$clave = $env:HELIUS_API_KEY
+$clave = "$env:HELIUS_API_KEY".Trim()
 $casa = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }   # Windows o Linux (la nube)
 $fk = Join-Path (Join-Path $casa '.kaiser') 'helius_key.txt'
 if (-not $clave -and (Test-Path $fk)) { $clave = ([IO.File]::ReadAllText($fk)).Trim() }
