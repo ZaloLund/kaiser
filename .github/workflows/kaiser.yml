@@ -1,10 +1,10 @@
 # KAISER en la nube: radar + copia con plata de MENTIRA. Nunca compra, nunca toca una billetera.
-# Cada corrida dura ~5 h 45 min; al terminar arranca la siguiente (y el cron de cada 6 h la levanta si algo se corta).
+# Cada corrida dura hasta ~5 h 45 min; al terminar arranca la siguiente. El workflow «vigia» (cada hora) la levanta si se corta.
 # Los resultados se guardan en el repo PRIVADO kaiser-datos (con una deploy key que solo puede escribir ahi).
+# PLAN B (si GitHub se queja del 24/7): variable del repo KAISER_HORAS = "6-18" -> corre solo de 6 am a 6 pm de Los Angeles.
+#   Prender:  gh variable set KAISER_HORAS -b "6-18" -R ZaloLund/kaiser      Volver a 24/7:  gh variable delete KAISER_HORAS -R ZaloLund/kaiser
 name: kaiser
 on:
-  schedule:
-    - cron: '17 */6 * * *'
   workflow_dispatch:
     inputs:
       minutos:
@@ -25,15 +25,37 @@ permissions:
 env:
   TZ: America/Los_Angeles
   MINUTOS: ${{ github.event.inputs.minutos || '345' }}
+  HORAS: ${{ vars.KAISER_HORAS }}
 
 jobs:
   correr:
     runs-on: ubuntu-latest
     timeout-minutes: 358
     steps:
+      - name: Ventana horaria (plan B)
+        id: ventana
+        run: |
+          min="$MINUTOS"; correr=true
+          if [ -n "$HORAS" ]; then
+            ini=${HORAS%-*}; fin=${HORAS#*-}
+            ahora=$(( 10#$(date +%H) * 60 + 10#$(date +%M) ))
+            if [ "$ahora" -lt $(( ini * 60 )) ] || [ "$ahora" -ge $(( fin * 60 )) ]; then
+              correr=false; echo "Fuera del horario $HORAS (Los Angeles): no corre."
+            else
+              resto=$(( fin * 60 - ahora - 3 )); [ "$resto" -lt "$min" ] && min=$resto
+              if [ "$min" -lt 5 ]; then correr=false; echo "Quedan menos de 5 min del horario: no corre."; else echo "Horario $HORAS: corre $min min."; fi
+            fi
+          else
+            echo "Modo 24/7: corre $min min."
+          fi
+          echo "correr=$correr" >> "$GITHUB_OUTPUT"
+          echo "MINUTOS=$min" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
+        if: steps.ventana.outputs.correr == 'true'
 
       - name: Bajar los datos (repo privado)
+        if: steps.ventana.outputs.correr == 'true'
         env:
           DEPLOY_KEY: ${{ secrets.DATOS_DEPLOY_KEY }}
         run: |
@@ -48,21 +70,25 @@ jobs:
           git -C datos config user.email "kaiser-bot@users.noreply.github.com"
 
       - name: Lista de billeteras (Secret)
+        if: steps.ventana.outputs.correr == 'true'
         env:
           BILLETERAS: ${{ secrets.KAISER_BILLETERAS }}
         run: printf '%s\n' "$BILLETERAS" > "$RUNNER_TEMP/billeteras.csv"
 
       - name: Radar + copia (plata de mentira)
+        if: steps.ventana.outputs.correr == 'true'
         env:
           HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: |
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/datos_key -o IdentitiesOnly=yes"
           guardar() {
+            date '+%Y-%m-%d %H:%M:%S' > datos/registros/latido.txt   # latido: el vigia mira esto para saber si Kaiser sigue vivo
             git -C datos add -A registros
             git -C datos commit -q -m "kaiser $(date '+%Y-%m-%d %H:%M')" || return 0
             for i in 1 2 3; do git -C datos push -q && return 0; git -C datos pull -q --rebase; done
           }
+          guardar
           pwsh -File tools/kaiser_radar.ps1 -Top 25 -MaxMinutos "$MINUTOS" -Carpeta datos/registros -Billeteras "$RUNNER_TEMP/billeteras.csv" > radar.log 2>&1 &
           sleep 5
           pwsh -File tools/kaiser_copia.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros > copia.log 2>&1 &
@@ -80,7 +106,7 @@ jobs:
           tail -n 20 radar.log copia.log
 
       - name: Arrancar la siguiente corrida
-        if: always() && (github.event_name == 'schedule' || github.event.inputs.seguir != 'no')
+        if: always() && steps.ventana.outputs.correr == 'true' && github.event.inputs.seguir != 'no'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run kaiser.yml -R "${{ github.repository }}" || true

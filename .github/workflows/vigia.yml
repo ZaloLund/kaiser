@@ -1,0 +1,56 @@
+# VIGIA de KAISER (cada hora): 1) si Kaiser deberia estar corriendo y no hay ninguna corrida, lo rearranca solo;
+# 2) si el latido (registros/latido.txt en kaiser-datos) tiene 3+ horas, avisa al celular «Kaiser esta parado» (1 vez, y otra a las 24 h).
+# Ojo: si GitHub apaga TODO Actions de la cuenta, este vigia tambien se apaga. Esa senal es: no llega el resumen de las 7 pm
+# (y GitHub manda un correo a la cuenta).
+name: vigia
+on:
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  TZ: America/Los_Angeles
+  HORAS: ${{ vars.KAISER_HORAS }}
+
+jobs:
+  vigia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Revisar y rearrancar
+        env:
+          DEPLOY_KEY: ${{ secrets.DATOS_DEPLOY_KEY }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 1) ¿Deberia estar corriendo ahora?
+          ahora=$(( 10#$(date +%H) * 60 + 10#$(date +%M) )); deberia=true; desde_inicio=9999
+          if [ -n "$HORAS" ]; then
+            ini=${HORAS%-*}; fin=${HORAS#*-}
+            if [ "$ahora" -lt $(( ini * 60 )) ] || [ "$ahora" -ge $(( fin * 60 )) ]; then deberia=false; else desde_inicio=$(( ahora - ini * 60 )); fi
+          fi
+          echo "Modo: ${HORAS:-24/7}. Deberia correr: $deberia"
+          # 2) Si deberia y no hay ninguna corrida activa o en cola, la arranca
+          activas=$(gh run list -R "$GITHUB_REPOSITORY" -w kaiser.yml -L 10 --json status --jq '[.[] | select(.status != "completed")] | length')
+          echo "Corridas activas: $activas"
+          rearranque=no
+          if [ "$deberia" = true ] && [ "$activas" = 0 ]; then
+            gh workflow run kaiser.yml -R "$GITHUB_REPOSITORY" && rearranque=si && echo "Kaiser no estaba corriendo: lo rearranque."
+          fi
+          # 3) Latido de los datos
+          mkdir -p ~/.ssh; printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/datos_key; chmod 600 ~/.ssh/datos_key
+          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+          GIT_SSH_COMMAND="ssh -i ~/.ssh/datos_key -o IdentitiesOnly=yes" git clone -q --depth 1 git@github.com:${{ github.repository_owner }}/kaiser-datos.git datos
+          if [ ! -f datos/registros/latido.txt ]; then echo "Todavia no hay latido."; exit 0; fi
+          edad=$(( ( $(date +%s) - $(date -d "$(cat datos/registros/latido.txt)" +%s) ) / 60 ))
+          echo "Ultimo latido hace $edad min."
+          [ "$deberia" = true ] && [ "$desde_inicio" -ge 60 ] || exit 0
+          if { [ "$edad" -ge 180 ] && [ "$edad" -lt 240 ]; } || { [ "$edad" -ge 1440 ] && [ "$edad" -lt 1500 ]; }; then
+            msg="Kaiser no guarda datos hace $(( edad / 60 )) h. Rearranque: $rearranque. Si sigue asi, avisale a Z en el chat Kaiser."
+            curl -s -H "Title: KAISER esta parado" -H "Priority: high" -d "$msg" "https://ntfy.sh/$NTFY_TOPIC" > /dev/null
+            echo "Aviso mandado."
+          fi

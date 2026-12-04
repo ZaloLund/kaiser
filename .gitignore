@@ -12,3 +12,6 @@
 !.github/workflows/
 !.github/workflows/kaiser.yml
 !.github/workflows/resumen.yml
+!.github/workflows/vigia.yml
+!.github/workflows/mantenimiento.yml
+!.github/mantenimiento.txt
