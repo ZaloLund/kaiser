@@ -7,6 +7,7 @@
 !tools/kaiser_copia.ps1
 !tools/kaiser_resumen.ps1
 !tools/kaiser_ranking.ps1
+!tools/kaiser_reglas.ps1
 !.github/
 !.github/workflows/
 !.github/workflows/kaiser.yml

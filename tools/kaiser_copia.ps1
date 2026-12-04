@@ -17,7 +17,10 @@ $reg = if ($Carpeta) { $Carpeta } else { Join-Path $base 'registros' }
 $fRadar = Join-Path $reg 'kaiser_radar.csv'
 $fOut = Join-Path $reg 'kaiser_copias.csv'
 $fEstado = Join-Path $reg 'kaiser_copias_abiertas.json'
-if (-not (Test-Path $fOut)) { Add-Content $fOut 'id,nombre,billetera,token,velocidad,salida,hora_compra_billetera,hora_entrada,demora_entrada_s,precio_entrada,desliz_entrada_pct,hora_salida,motivo,precio_salida,desliz_salida_pct,maximo_pct,resultado_sol,resultado_pct' -Encoding UTF8 }
+# Columnas: las de la fase 2 + (fase 4, 3/12) seguridad de RugCheck, liquidez/edad del par y consenso de billeteras
+$CAB = 'id,nombre,billetera,token,velocidad,salida,hora_compra_billetera,hora_entrada,demora_entrada_s,precio_entrada,desliz_entrada_pct,hora_salida,motivo,precio_salida,desliz_salida_pct,maximo_pct,resultado_sol,resultado_pct,rc_riesgo,rc_peligros,mint_freeze,top10_pct,insiders,creador_vendio,holders,liq_usd,edad_min,consenso'
+if (-not (Test-Path $fOut)) { Add-Content $fOut $CAB -Encoding UTF8 }
+else { $lin = [IO.File]::ReadAllLines($fOut); if ($lin.Count -and $lin[0].Trim([char]0xFEFF) -ne $CAB) { $lin[0] = $CAB; [IO.File]::WriteAllLines($fOut, $lin, [Text.UTF8Encoding]::new($false)) } }   # las filas viejas quedan con esas columnas vacias
 $WSOL = 'So11111111111111111111111111111111111111112'
 $DEMORAS = [ordered]@{ rapido = 2; normal = 10; humano = 60 }
 $RED = 0.00005   # comision de la red + prioridad por transaccion, en SOL (aprox.)
@@ -39,7 +42,7 @@ function Precios([string[]]$tokens) {
             if (-not $p.baseToken) { continue }
             $m = $p.baseToken.address; $liq = [double]$p.liquidity.usd
             if ($res.ContainsKey($m) -and $res[$m].Liq -ge $liq) { continue }   # el par con mas liquidez
-            $res[$m] = [pscustomobject]@{ Nat = [double]::Parse($p.priceNative, $inv); Usd = [double]::Parse("$($p.priceUsd)", $inv); Quote = $p.quoteToken.address; Liq = $liq }
+            $res[$m] = [pscustomobject]@{ Nat = [double]::Parse($p.priceNative, $inv); Usd = [double]::Parse("$($p.priceUsd)", $inv); Quote = $p.quoteToken.address; Liq = $liq; Creado = [double]$p.pairCreatedAt }
         }
     }
     if ($res[$WSOL]) { $script:solUsd = $res[$WSOL].Usd }
@@ -48,7 +51,7 @@ function Precios([string[]]$tokens) {
         if ($m -eq $WSOL) { continue }
         $x = $res[$m]
         $sol = if ($x.Quote -eq $WSOL) { $x.Nat } elseif ($script:solUsd -gt 0) { $x.Usd / $script:solUsd } else { 0 }
-        if ($sol -gt 0) { $out[$m] = [pscustomobject]@{ Sol = $sol; Liq = $x.Liq } }
+        if ($sol -gt 0) { $out[$m] = [pscustomobject]@{ Sol = $sol; Liq = $x.Liq; Creado = $x.Creado } }
     }
     $out
 }
@@ -56,6 +59,33 @@ function Precios([string[]]$tokens) {
 function Desliz([double]$liqUsd) {
     if ($liqUsd -le 0 -or $script:solUsd -le 0) { return 5 }
     [Math]::Min(5, [Math]::Max(1, 100 * ($Tamano * $script:solUsd) / ($liqUsd / 2)))
+}
+
+# FASE 4 - Seguridad del token (RugCheck, gratis), 1 vez por token:
+#   mint/freeze = el creador todavia puede crear mas tokens o congelar los tuyos | top10 = % de los 10 que mas tienen (sin el pool)
+#   insiders = billeteras conectadas entre si (bundles) | creador_vendio = el creador ya no tiene nada | rc_riesgo = 0-100 (mas = peor)
+$seg = @{}
+function Seguridad([string]$m) {
+    try { $r = Invoke-RestMethod "https://api.rugcheck.xyz/v1/tokens/$m/report" -TimeoutSec 15 } catch { return $null }
+    $pools = @($r.markets | ForEach-Object { $_.pubkey }) + @($r.knownAccounts.PSObject.Properties.Name)
+    $top = @($r.topHolders | Where-Object { $_.owner -notin $pools -and $_.address -notin $pools } | Select-Object -First 10)
+    [pscustomobject]@{
+        rc_riesgo = [int]$r.score_normalised
+        rc_peligros = @($r.risks | Where-Object { $_.level -eq 'danger' }).Count
+        mint_freeze = if ($r.mintAuthority -or $r.freezeAuthority) { 'si' } else { 'no' }
+        top10_pct = [Math]::Round(($top | Measure-Object pct -Sum).Sum, 1)
+        insiders = [int]$r.graphInsidersDetected
+        creador_vendio = if ($r.creator -and [double]$r.creatorBalance -le 0) { 'si' } else { 'no' }
+        holders = [int]$r.totalHolders
+    }
+}
+function Poner($o, [string]$k, $v) { $o | Add-Member -NotePropertyName $k -NotePropertyValue $v -Force }
+# Consenso: cuantas billeteras DISTINTAS del radar compraron el mismo token en los ultimos 30 min (incluida esta)
+$comprasTok = @{}
+function Consenso([string]$tok, [string]$w, [int64]$t) {
+    if (-not $comprasTok[$tok]) { $comprasTok[$tok] = [Collections.ArrayList]::new() }
+    [void]$comprasTok[$tok].Add([pscustomobject]@{ W = $w; T = $t })
+    @($comprasTok[$tok] | Where-Object { $_.T -ge $t - 1800 -and $_.T -le $t } | Select-Object -Unique -ExpandProperty W).Count
 }
 
 # Estado: copias abiertas o esperando entrar. Sobrevive entre corridas.
@@ -69,9 +99,12 @@ function Cerrar($c, [int64]$t, [double]$precio, [double]$liq, [string]$motivo) {
     $fo = (1 - $dOut / 100) * (1 - $Comision / 100)          # lo que vuelve al vender
     $final = ($Tamano - $RED) * $fi * ($precio / $c.precio_in) * $fo - $RED
     $gan = $final - $Tamano
-    $linea = '{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12},{13},{14},{15},{16},{17}' -f $c.id, $c.nombre, $c.billetera, $c.token, $c.vel, $c.salida,
+    $s = $seg[$c.token]
+    $extra = if ($s) { '{0},{1},{2},{3},{4},{5},{6}' -f $s.rc_riesgo, $s.rc_peligros, $s.mint_freeze, (N $s.top10_pct '0.#'), $s.insiders, $s.creador_vendio, $s.holders } else { ',,,,,,' }
+    $linea = '{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12},{13},{14},{15},{16},{17},{18},{19},{20},{21}' -f $c.id, $c.nombre, $c.billetera, $c.token, $c.vel, $c.salida,
         (Hora $c.t_compra), (Hora $c.t_in), ($c.t_in - $c.t_compra), (N $c.precio_in), (N $c.desliz_in '0.##'), (Hora $t), $motivo, (N $precio), (N $dOut '0.##'),
-        (N (100 * ($c.max / $c.precio_in - 1)) '0.#'), (N $gan '0.####'), (N (100 * $gan / $Tamano) '0.#')
+        (N (100 * ($c.max / $c.precio_in - 1)) '0.#'), (N $gan '0.####'), (N (100 * $gan / $Tamano) '0.#'),
+        $extra, $(if ($null -ne $c.liq_in) { N $c.liq_in '0' } else { '' }), $(if ($null -ne $c.edad_in) { N $c.edad_in '0' } else { '' }), $c.consenso
     Add-Content $fOut $linea -Encoding UTF8
     $c.estado = 'cerrada'
     Write-Output ("{0}  CIERRA {1,-12} {2,-7} {3,-9} {4,-14} {5}%" -f (Get-Date).ToString('h:mm:ss tt', $inv), $c.nombre, $c.vel, $c.salida, $motivo, (N (100 * $gan / $Tamano) '+0.#;-0.#'))
@@ -82,8 +115,10 @@ function Cerrar($c, [int64]$t, [double]$precio, [double]$liq, [string]$motivo) {
     }
 }
 
-# Arranca leyendo desde el final del registro del radar: solo copia lo nuevo
-$leidas = @(Get-Content $fRadar -Encoding UTF8).Count
+# Arranca leyendo desde el final del registro del radar: solo copia lo nuevo (pero recuerda las compras para el consenso)
+$previas = @(Get-Content $fRadar -Encoding UTF8)
+$leidas = $previas.Count
+if ($previas.Count -gt 1) { foreach ($l in $previas[1..($previas.Count - 1)]) { $v = $l -split ','; if ($v.Count -ge 11 -and $v[5] -eq 'COMPRA') { try { [void](Consenso $v[6] $v[4] (Unix $v[1])) } catch {} } } }
 "KAISER COPIA: plata de MENTIRA. $Tamano SOL por copia, 3 velocidades x 2 salidas (billetera / SL -$StopLoss% TP +$TakeProfit%). $($copias.Count) copias de antes."
 $fin = (Get-Date).AddMinutes($MaxMinutos); $nuevas = 0; $ultimoGuardado = Get-Date
 while ((Get-Date) -lt $fin) {
@@ -99,12 +134,13 @@ while ((Get-Date) -lt $fin) {
             $r = @{}; for ($k = 0; $k -lt $hdr.Count; $k++) { $r[$hdr[$k]] = $v[$k] }
             $tx = Unix $r.hora_tx
             if ($r.tipo -eq 'COMPRA') {
+                $cons = Consenso $r.token $r.billetera $tx
                 # Una copia por billetera y token mientras este abierta (las compras repetidas no suman)
                 if (@($copias | Where-Object { $_.billetera -eq $r.billetera -and $_.token -eq $r.token -and $_.estado -ne 'cerrada' }).Count) { continue }
                 $id = "{0}-{1}" -f $tx, $r.token.Substring(0, 6)
                 foreach ($v in $DEMORAS.Keys) { foreach ($sal in 'billetera', 'sl_tp') {
                     [void]$copias.Add([pscustomobject]@{ id = $id; nombre = $r.nombre; billetera = $r.billetera; token = $r.token; vel = $v; salida = $sal
-                        t_compra = $tx; t_entrar = $tx + $DEMORAS[$v]; t_in = 0; precio_in = 0; desliz_in = 0; max = 0; t_vender = 0; estado = 'esperando' }) } }
+                        t_compra = $tx; t_entrar = $tx + $DEMORAS[$v]; t_in = 0; precio_in = 0; desliz_in = 0; max = 0; t_vender = 0; estado = 'esperando'; consenso = $cons; liq_in = $null; edad_in = $null }) } }
                 $nuevas++
                 Write-Output ("{0}  COPIA  {1,-12} compro {2} SOL de {3}... -> 6 copias de mentira" -f (Get-Date).ToString('h:mm:ss tt', $inv), $r.nombre, $r.sol, $r.token.Substring(0, 6))
             } elseif ($r.tipo -eq 'VENTA') {
@@ -126,6 +162,7 @@ while ((Get-Date) -lt $fin) {
                 if ($ya -lt $c.t_entrar) { continue }
                 if (-not $p) { if ($ya - $c.t_entrar -gt 300) { $c.estado = 'cerrada'; Write-Output "  sin precio 5 min: descarto $($c.id) $($c.vel)" }; continue }
                 $c.t_in = $ya; $c.precio_in = $p.Sol; $c.max = $p.Sol; $c.desliz_in = Desliz $p.Liq; $c.estado = 'abierta'
+                Poner $c 'liq_in' $p.Liq; Poner $c 'edad_in' $(if ($p.Creado -gt 0) { ($ya - $p.Creado / 1000) / 60 } else { $null })
                 continue
             }
             if (-not $p) { continue }
@@ -135,6 +172,10 @@ while ((Get-Date) -lt $fin) {
             if ($c.salida -eq 'sl_tp' -and $cambio -le -$StopLoss) { Cerrar $c $ya $p.Sol $p.Liq 'stop_loss'; continue }
             if ($c.salida -eq 'sl_tp' -and $cambio -ge $TakeProfit) { Cerrar $c $ya $p.Sol $p.Liq 'take_profit'; continue }
             if ($ya - $c.t_in -ge $MaxHoras * 3600) { Cerrar $c $ya $p.Sol $p.Liq 'tiempo'; continue }
+        }
+        # seguridad de los tokens nuevos (RugCheck), hasta 2 por vuelta para no frenar las entradas
+        foreach ($tok in @($vivas | ForEach-Object { $_.token } | Select-Object -Unique | Where-Object { -not $seg.ContainsKey($_) } | Select-Object -First 2)) {
+            $seg[$tok] = Seguridad $tok
         }
         # limpiar las cerradas del estado
         foreach ($c in @($copias | Where-Object { $_.estado -eq 'cerrada' })) { $copias.Remove($c) }
