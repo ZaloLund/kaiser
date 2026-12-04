@@ -31,7 +31,7 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: |
           {
-            pwsh -File tools/kaiser_resumen.ps1 -Carpeta datos/registros | head -n 12
+            pwsh -File tools/kaiser_resumen.ps1 -Carpeta datos/registros | head -n 9
             echo
             pwsh -File tools/kaiser_ranking.ps1 -Carpeta datos/registros | sed -n '4,14p'
           } > resumen.txt
