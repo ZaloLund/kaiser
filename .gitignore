@@ -1,0 +1,13 @@
+# Repo PUBLICO: solo entra lo que esta en esta lista. Billeteras, registros, claves y notas quedan afuera.
+*
+!.gitignore
+!README.md
+!tools/
+!tools/kaiser_radar.ps1
+!tools/kaiser_copia.ps1
+!tools/kaiser_resumen.ps1
+!tools/kaiser_ranking.ps1
+!.github/
+!.github/workflows/
+!.github/workflows/kaiser.yml
+!.github/workflows/resumen.yml

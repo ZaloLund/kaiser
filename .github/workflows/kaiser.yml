@@ -1,0 +1,83 @@
+# KAISER en la nube: radar + copia con plata de MENTIRA. Nunca compra, nunca toca una billetera.
+# Cada corrida dura ~5 h 45 min; al terminar arranca la siguiente (y el cron de cada 6 h la levanta si algo se corta).
+# Los resultados se guardan en el repo PRIVADO kaiser-datos (con una deploy key que solo puede escribir ahi).
+name: kaiser
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      minutos:
+        description: 'Minutos que corre (max 345)'
+        default: '345'
+      seguir:
+        description: 'Arrancar la siguiente al terminar (si/no)'
+        default: 'si'
+
+concurrency:
+  group: kaiser
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  TZ: America/Los_Angeles
+  MINUTOS: ${{ github.event.inputs.minutos || '345' }}
+
+jobs:
+  correr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bajar los datos (repo privado)
+        env:
+          DEPLOY_KEY: ${{ secrets.DATOS_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/datos_key
+          chmod 600 ~/.ssh/datos_key
+          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/datos_key -o IdentitiesOnly=yes"
+          git clone --depth 1 git@github.com:${{ github.repository_owner }}/kaiser-datos.git datos
+          mkdir -p datos/registros
+          git -C datos config user.name "kaiser-bot"
+          git -C datos config user.email "kaiser-bot@users.noreply.github.com"
+
+      - name: Lista de billeteras (Secret)
+        env:
+          BILLETERAS: ${{ secrets.KAISER_BILLETERAS }}
+        run: printf '%s\n' "$BILLETERAS" > "$RUNNER_TEMP/billeteras.csv"
+
+      - name: Radar + copia (plata de mentira)
+        env:
+          HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/datos_key -o IdentitiesOnly=yes"
+          guardar() {
+            git -C datos add -A registros
+            git -C datos commit -q -m "kaiser $(date '+%Y-%m-%d %H:%M')" || return 0
+            for i in 1 2 3; do git -C datos push -q && return 0; git -C datos pull -q --rebase; done
+          }
+          pwsh -File tools/kaiser_radar.ps1 -Top 25 -MaxMinutos "$MINUTOS" -Carpeta datos/registros -Billeteras "$RUNNER_TEMP/billeteras.csv" > radar.log 2>&1 &
+          sleep 5
+          pwsh -File tools/kaiser_copia.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros > copia.log 2>&1 &
+          fin=$(( $(date +%s) + MINUTOS * 60 + 60 ))
+          while [ "$(date +%s)" -lt "$fin" ] && jobs %1 %2 >/dev/null 2>&1; do
+            sleep 900
+            guardar
+            tail -n 3 radar.log copia.log
+          done
+          wait || true
+          guardar
+          tail -n 20 radar.log copia.log
+
+      - name: Arrancar la siguiente corrida
+        if: always() && (github.event_name == 'schedule' || github.event.inputs.seguir != 'no')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run kaiser.yml -R "${{ github.repository }}" || true
