@@ -90,6 +90,7 @@ $fuente = if ($RpcHelius) { 'Helius' } else { 'RPC publico' }
 "KAISER RADAR v2: escuchando $($lista.Count) billeteras por websocket durante $MaxMinutos min. Lectura de operaciones: $fuente. (Solo mira, nunca compra.)"
 $fin = (Get-Date).AddMinutes($MaxMinutos); $nC = 0; $nV = 0; $nAvisos = 0; $nLeidas = 0
 $vistas = [Collections.Generic.HashSet[string]]::new()
+$ruido = @{}   # avisos por billetera (para detectar las que aparecen en miles de tx ajenas)
 $cola = [Collections.Generic.Queue[object]]::new()
 $buf = [byte[]]::new(1MB)
 $ws = $null; $rx = $null; $msg = [Text.StringBuilder]::new(); $ultimoUso = Get-Date
@@ -107,11 +108,14 @@ while ((Get-Date) -lt $fin) {
             if ($res.MessageType -eq 'Close') { $ws.Abort(); continue }
             [void]$msg.Append([Text.Encoding]::UTF8.GetString($buf, 0, $res.Count))
             if ($res.EndOfMessage) {
-                $j = $msg.ToString() | ConvertFrom-Json; [void]$msg.Clear()
+                $txt = $msg.ToString(); [void]$msg.Clear()
+                # atajo: la mayoria de los avisos son tx ajenas sin intercambio; no vale la pena ni leer el JSON
+                if ($txt -match 'logsNotification' -and $txt -notmatch '(?i)instruction: (buy|sell|swap|route|exact)|swap') { $nAvisos++; continue }
+                $j = $txt | ConvertFrom-Json
                 if ($null -ne $j.id -and $null -ne $j.result) { $script:porSub["$($j.result)"] = $script:porId[[int]$j.id] }
                 elseif ($j.method -eq 'logsNotification') {
                     $v = $j.params.result.value; $w = $script:porSub["$($j.params.subscription)"]
-                    $nAvisos++
+                    $nAvisos++; if ($w) { $ruido[$w.nombre] = 1 + [int]$ruido[$w.nombre] }
                     if ($w -and -not $v.err -and $vistas.Add($v.signature)) {
                         # filtro barato: solo lo que parece un intercambio (los logs dicen swap/buy/sell/route)
                         $logs = ($v.logs -join ' ')
@@ -141,4 +145,5 @@ while ((Get-Date) -lt $fin) {
 }
 $uso | ConvertTo-Json -Compress | Set-Content $fUso -Encoding UTF8
 if ($ws) { try { $ws.Abort() } catch {} }
+"Billeteras con mas avisos: " + (($ruido.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 5 | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')
 "KAISER RADAR terminado: $nC compras y $nV ventas. Avisos recibidos: $nAvisos, transacciones leidas: $nLeidas, pedidos a Helius hoy: $($uso.n)."

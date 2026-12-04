@@ -89,7 +89,7 @@ jobs:
             for i in 1 2 3; do git -C datos push -q && return 0; git -C datos pull -q --rebase; done
           }
           guardar
-          pwsh -File tools/kaiser_radar.ps1 -Top 25 -MaxMinutos "$MINUTOS" -Carpeta datos/registros -Billeteras "$RUNNER_TEMP/billeteras.csv" > radar.log 2>&1 &
+          pwsh -File tools/kaiser_radar.ps1 -Top 100 -MaxMinutos "$MINUTOS" -Carpeta datos/registros -Billeteras "$RUNNER_TEMP/billeteras.csv" > radar.log 2>&1 &
           sleep 5
           pwsh -File tools/kaiser_copia.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros > copia.log 2>&1 &
           fin=$(( $(date +%s) + MINUTOS * 60 + 60 ))
