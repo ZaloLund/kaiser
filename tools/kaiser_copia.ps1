@@ -22,7 +22,8 @@ $CAB = 'id,nombre,billetera,token,velocidad,salida,hora_compra_billetera,hora_en
 if (-not (Test-Path $fOut)) { Add-Content $fOut $CAB -Encoding UTF8 }
 else { $lin = [IO.File]::ReadAllLines($fOut); if ($lin.Count -and $lin[0].Trim([char]0xFEFF) -ne $CAB) { $lin[0] = $CAB; [IO.File]::WriteAllLines($fOut, $lin, [Text.UTF8Encoding]::new($false)) } }   # las filas viejas quedan con esas columnas vacias
 $WSOL = 'So11111111111111111111111111111111111111112'
-$DEMORAS = [ordered]@{ rapido = 2; normal = 10; humano = 60 }
+$DEMORAS = [ordered]@{ rapido = 2; normal = 10 }   # 6/12 (Zalo): «humano» (60 s) se apago, perdia con las 2 salidas
+$DEM_TODAS = @{ rapido = 2; normal = 10; humano = 60 }   # para terminar bien las copias humano que quedaron abiertas
 $RED = 0.00005   # comision de la red + prioridad por transaccion, en SOL (aprox.)
 
 function Unix([string]$horaLocal) { [DateTimeOffset]::new([datetime]::ParseExact($horaLocal, 'yyyy-MM-dd HH:mm:ss', $inv)).ToUnixTimeSeconds() }
@@ -109,7 +110,7 @@ function Cerrar($c, [int64]$t, [double]$precio, [double]$liq, [string]$motivo) {
     $c.estado = 'cerrada'
     Write-Output ("{0}  CIERRA {1,-12} {2,-7} {3,-9} {4,-14} {5}%" -f (Get-Date).ToString('h:mm:ss tt', $inv), $c.nombre, $c.vel, $c.salida, $motivo, (N (100 * $gan / $Tamano) '+0.#;-0.#'))
     # Aviso al celular (ntfy) si una copia de mentira gana +50% (1 por compra copiada, no 6)
-    if ($env:NTFY_TOPIC -and (100 * $gan / $Tamano) -ge 50 -and $script:avisados.Add($c.id)) {
+    if ($env:NTFY_TOPIC -and $c.vel -ne 'humano' -and (100 * $gan / $Tamano) -ge 50 -and $script:avisados.Add($c.id)) {
         try { Invoke-RestMethod "https://ntfy.sh/$($env:NTFY_TOPIC)" -Method Post -TimeoutSec 10 -Headers @{ Title = 'KAISER: copia +50% (plata de mentira)' } `
               -Body ([Text.Encoding]::UTF8.GetBytes(("{0}: {1} {2} cerro {3}% ({4})" -f $c.nombre, $c.vel, $c.salida, (N (100 * $gan / $Tamano) '+0'), $motivo))) | Out-Null } catch {}
     }
@@ -142,10 +143,10 @@ while ((Get-Date) -lt $fin) {
                     [void]$copias.Add([pscustomobject]@{ id = $id; nombre = $r.nombre; billetera = $r.billetera; token = $r.token; vel = $v; salida = $sal
                         t_compra = $tx; t_entrar = $tx + $DEMORAS[$v]; t_in = 0; precio_in = 0; desliz_in = 0; max = 0; t_vender = 0; estado = 'esperando'; consenso = $cons; liq_in = $null; edad_in = $null }) } }
                 $nuevas++
-                Write-Output ("{0}  COPIA  {1,-12} compro {2} SOL de {3}... -> 6 copias de mentira" -f (Get-Date).ToString('h:mm:ss tt', $inv), $r.nombre, $r.sol, $r.token.Substring(0, 6))
+                Write-Output ("{0}  COPIA  {1,-12} compro {2} SOL de {3}... -> 4 copias de mentira" -f (Get-Date).ToString('h:mm:ss tt', $inv), $r.nombre, $r.sol, $r.token.Substring(0, 6))
             } elseif ($r.tipo -eq 'VENTA') {
                 foreach ($c in @($copias | Where-Object { $_.billetera -eq $r.billetera -and $_.token -eq $r.token -and $_.salida -eq 'billetera' -and $_.estado -ne 'cerrada' -and $_.t_vender -eq 0 })) {
-                    $c.t_vender = $tx + $DEMORAS[$c.vel]
+                    $c.t_vender = $tx + $DEM_TODAS[$c.vel]
                 }
             }
         }

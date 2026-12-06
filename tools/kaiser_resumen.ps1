@@ -7,7 +7,7 @@ $base = Split-Path $PSScriptRoot -Parent
 $reg = if ($Carpeta) { $Carpeta } else { Join-Path $base 'registros' }
 $f = Join-Path $reg 'kaiser_copias.csv'
 if (-not (Test-Path $f)) { 'Todavia no hay copias cerradas.'; return }
-$c = @(Import-Csv $f)
+$c = @(Import-Csv $f | Where-Object { $_.velocidad -ne 'humano' })   # 6/12 (Zalo): la velocidad humano se apago y no se muestra
 if (-not $c.Count) { 'Todavia no hay copias cerradas.'; return }
 $abiertas = 0; $fe = Join-Path $reg 'kaiser_copias_abiertas.json'
 if (Test-Path $fe) { $raw = Get-Content $fe -Raw; if ($raw -and $raw.Trim()) { $abiertas = @(($raw | ConvertFrom-Json) | ForEach-Object { $_ } | Where-Object { $_ }).Count } }
@@ -21,7 +21,7 @@ function Fila($g, [string]$nombre) {
 "{0,-26} {1,5} {2,9} {3,12} {4,10}" -f 'velocidad / salida', 'n', 'ganadas', 'SOL total', 'promedio'
 foreach ($g in ($c | Group-Object velocidad, salida | Sort-Object Name)) { Fila @($g.Group) ($g.Name -replace ', ', ' / ') }
 ''
-'Por billetera (todas las velocidades):'
+'Por billetera (rapido y normal):'
 foreach ($g in ($c | Group-Object nombre | Sort-Object Count -Descending)) { Fila @($g.Group) $g.Name }
 ''
 'Por motivo de salida:'
