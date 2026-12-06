@@ -84,6 +84,7 @@ jobs:
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/datos_key -o IdentitiesOnly=yes"
           guardar() {
             date '+%Y-%m-%d %H:%M:%S' > datos/registros/latido.txt   # latido: el vigia mira esto para saber si Kaiser sigue vivo
+            pwsh -File tools/kaiser_termometro.ps1 -Carpeta datos/registros > /dev/null 2>&1 || true   # numeros agregados para el bot de BTC (termometro)
             git -C datos add -A registros
             git -C datos commit -q -m "kaiser $(date '+%Y-%m-%d %H:%M')" || return 0
             for i in 1 2 3; do git -C datos push -q && return 0; git -C datos pull -q --rebase; done
