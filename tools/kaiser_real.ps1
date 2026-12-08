@@ -1,0 +1,148 @@
+# kaiser_real.ps1 - KAISER «COMO SI FUERA DE VERDAD» (7/12, pedido de Zalo). Plata de MENTIRA: nunca billetera, nunca firma,
+# nunca manda una orden. Solo PIDE COTIZACIONES a Jupiter (lo mismo que haria un bot real justo antes de comprar).
+# - Revisa el radar cada 1 s. Cuando una billetera compra: cotiza SOL->token con Jupiter (precio REAL de ese momento, con el
+#   impacto de NUESTRO monto y las comisiones del pool) y anota la compra a ESE precio, en vivo.
+#   El atraso NO se inventa: se mide (compra de la billetera -> radar -> cotizacion). Con -Aterrizaje N se puede simular N s mas.
+# - Salida sl_tp: cotiza la VENTA real de nuestros tokens (cada posicion cada ~5 s). SL -30 % / TP +50 % / 24 h. La venta
+#   vale la cotizacion del momento del aviso.
+# - Banca fija ($40, tope $4 por copia), costo de red por transaccion, y deja de copiar billeteras que van en negativo
+#   con 5+ copias cerradas.
+# - Mide los tiempos reales: compra de la billetera -> radar la ve -> Kaiser la lee -> orden «entra». Igual al vender.
+# Registro: kaiser_real.csv (una fila por compra hecha, no llenada o salteada) y kaiser_real_estado.json (banca y abiertas).
+param([int]$MaxMinutos = 60, [string]$Carpeta = '', [double]$Banca = 40, [double]$Tope = 4, [double]$Tolerancia = 15,
+    [double]$StopLoss = 30, [double]$TakeProfit = 50, [double]$MaxHoras = 24, [double]$RedSol = 0.0005,
+    [double]$Aterrizaje = 0, [int]$CadaPos = 5, [int]$MaxCotizMin = 50,
+    [double]$MinSolBilletera = 0, [int]$MaxPorBilletera = 0)   # filtros PROPUESTOS (7/12), apagados hasta que Zalo decida
+$ErrorActionPreference = 'Stop'
+$inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
+$base = Split-Path $PSScriptRoot -Parent
+$reg = if ($Carpeta) { $Carpeta } else { Join-Path $base 'registros' }
+$fRadar = Join-Path $reg 'kaiser_radar.csv'; $fOut = Join-Path $reg 'kaiser_real.csv'; $fEstado = Join-Path $reg 'kaiser_real_estado.json'
+$WSOL = 'So11111111111111111111111111111111111111112'
+$CAB = 'id,nombre,billetera,token,hora_compra_billetera,hora_radar,hora_vista,hora_entrada,atraso_radar_s,atraso_entrada_s,usd,sol_in,impacto_pct,estado,hora_salida,motivo,atraso_salida_s,sol_out,resultado_usd,resultado_pct,sol_usd,banca_libre'
+if (-not (Test-Path $fOut)) { Add-Content $fOut $CAB -Encoding UTF8 }
+function Unix([string]$h) { [DateTimeOffset]::new([datetime]::ParseExact($h, 'yyyy-MM-dd HH:mm:ss', $inv)).ToUnixTimeSeconds() }
+function AhoraS { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0 }
+function Hora([double]$s) { [DateTimeOffset]::FromUnixTimeMilliseconds([int64]($s * 1000)).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss', $inv) }
+function Linea($o) {
+    $vals = foreach ($k in ($CAB -split ',')) { $x = $o[$k]; if ($x -is [double] -or $x -is [decimal]) { [Math]::Round([double]$x, 6).ToString($inv) } else { "$x" -replace ',', ' ' } }
+    for ($i = 0; $i -lt 5; $i++) { try { Add-Content $fOut ($vals -join ',') -Encoding UTF8; return } catch { Start-Sleep -Milliseconds 200 } }
+}
+# --- limite de cotizaciones (Jupiter gratis) ---
+$cotiz = [Collections.Generic.Queue[double]]::new()
+function Cotizar([string]$in, [string]$out, [string]$monto, [int]$bps) {
+    $t = AhoraS
+    while ($cotiz.Count -and $cotiz.Peek() -lt $t - 60) { [void]$cotiz.Dequeue() }
+    if ($cotiz.Count -ge $MaxCotizMin) { return $null }
+    $cotiz.Enqueue($t)
+    try {
+        $q = Invoke-RestMethod "https://lite-api.jup.ag/swap/v1/quote?inputMint=$in&outputMint=$out&amount=$monto&slippageBps=$bps" -TimeoutSec 8 -Headers @{ 'User-Agent' = 'kaiser-practica' }
+        if ($q.outAmount) { return $q }
+    } catch {}
+    $null
+}
+$solUsd = 0; $tSol = 0
+function SolUsd { if ((AhoraS) - $script:tSol -gt 60 -or -not $script:solUsd) { try { $script:solUsd = [double](Invoke-RestMethod 'https://api.exchange.coinbase.com/products/SOL-USD/ticker' -Headers @{ 'User-Agent' = 'kaiser' } -TimeoutSec 8).price; $script:tSol = AhoraS } catch {} }; $script:solUsd }
+# --- estado ---
+$est = @{ libre = $Banca; abiertas = @(); billeteras = @{} }
+if (Test-Path $fEstado) {
+    $j = Get-Content $fEstado -Raw | ConvertFrom-Json
+    $est.libre = [double]$j.libre
+    $est.abiertas = @($j.abiertas | ForEach-Object { $_ } | Where-Object { $_ })
+    if ($j.billeteras) { foreach ($p in $j.billeteras.PSObject.Properties) { $est.billeteras[$p.Name] = @{ n = [int]$p.Value.n; usd = [double]$p.Value.usd } } }
+}
+function Guardar { $est | ConvertTo-Json -Depth 5 | Set-Content $fEstado -Encoding UTF8 }
+function Cerrar($p, [string]$motivo, [double]$tAviso, $qAviso) {
+    # Vende al precio de la cotizacion del momento del aviso (en vivo). Con -Aterrizaje > 0 espera y vuelve a cotizar.
+    $q2 = $qAviso
+    if ($Aterrizaje -gt 0 -or -not $q2) { $esp = $tAviso + $Aterrizaje - (AhoraS); if ($esp -gt 0) { Start-Sleep -Milliseconds ([int]($esp * 1000)) }
+        $q = Cotizar $p.token $WSOL $p.tokens_raw 3000; if ($q) { $q2 = $q } }
+    if (-not $q2) { return $false }    # sin cotizacion: se reintenta en la proxima vuelta
+    $tFin = AhoraS
+    $solOut = [double]$q2.outAmount / 1e9 - $RedSol
+    $su = SolUsd
+    $resUsd = ($solOut - $p.sol_in - $RedSol) * $su
+    $est.libre += $solOut * $su
+    $w = $est.billeteras[$p.billetera]; if (-not $w) { $w = @{ n = 0; usd = 0.0 }; $est.billeteras[$p.billetera] = $w }
+    $w.n++; $w.usd += $resUsd
+    Linea @{ id = $p.id; nombre = $p.nombre; billetera = $p.billetera; token = $p.token; hora_compra_billetera = $p.hora_compra_billetera
+        hora_radar = $p.hora_radar; hora_vista = $p.hora_vista; hora_entrada = $p.hora_entrada; atraso_radar_s = $p.atraso_radar_s; atraso_entrada_s = $p.atraso_entrada_s
+        usd = $p.usd; sol_in = $p.sol_in; impacto_pct = $p.impacto_pct; estado = 'cerrada'; hora_salida = (Hora $tFin); motivo = $motivo
+        atraso_salida_s = [Math]::Round($tFin - $tAviso, 2); sol_out = $solOut; resultado_usd = $resUsd
+        resultado_pct = 100 * (($solOut - $RedSol) / $p.sol_in - 1); sol_usd = $su; banca_libre = $est.libre }
+    "{0}  CIERRA {1,-12} {2,-11} {3,7:+0.0;-0.0}%  {4,6:+0.00;-0.00} $   banca libre {5:0.00} $" -f (Get-Date).ToString('h:mm:ss tt', $inv), $p.nombre, $motivo, (100 * (($solOut - $RedSol) / $p.sol_in - 1)), $resUsd, $est.libre
+    $true
+}
+# --- arranque: leer el radar desde el final (solo lo nuevo) ---
+$leidas = @(Get-Content $fRadar -Encoding UTF8).Count
+"KAISER REAL (plata de MENTIRA, solo cotizaciones): banca libre {0:0.00} $ de {1} $, tope {2} $, {3} abiertas, tolerancia {4}%." -f $est.libre, $Banca, $Tope, $est.abiertas.Count, $Tolerancia
+$finT = (Get-Date).AddMinutes($MaxMinutos); $ultGuardar = Get-Date; $iPos = 0
+while ((Get-Date) -lt $finT) {
+    $t0 = Get-Date
+    try { $fs = [IO.FileStream]::new($fRadar, 'Open', 'Read', 'ReadWrite'); $sr = [IO.StreamReader]::new($fs, [Text.Encoding]::UTF8)
+        $todas = @($sr.ReadToEnd() -split "`r?`n" | Where-Object { $_ }); $sr.Close() } catch { $todas = @() }
+    if ($todas.Count -gt $leidas) {
+        $hdr = $todas[0].Trim([char]0xFEFF) -split ','
+        $nuevas = $todas[$leidas..($todas.Count - 1)]; $leidas = $todas.Count
+        foreach ($l in $nuevas) {
+            $v = $l -split ','; if ($v.Count -lt 11) { continue }
+            $r = @{}; for ($k = 0; $k -lt $hdr.Count; $k++) { $r[$hdr[$k]] = $v[$k] }
+            if ($r.tipo -ne 'COMPRA') { continue }
+            $tVista = AhoraS
+            $tx = Unix $r.hora_tx; $tRadar = Unix $r.hora_vista
+            $id = "{0}-{1}" -f $tx, $r.token.Substring(0, 6)
+            $base1 = @{ id = $id; nombre = $r.nombre; billetera = $r.billetera; token = $r.token; hora_compra_billetera = $r.hora_tx; hora_radar = $r.hora_vista
+                hora_vista = (Hora $tVista); atraso_radar_s = $tRadar - $tx }
+            if (@($est.abiertas | Where-Object { $_.billetera -eq $r.billetera -and $_.token -eq $r.token }).Count) { continue }
+            if ($MinSolBilletera -gt 0 -and [double]::Parse($r.sol, $inv) -lt $MinSolBilletera) { $base1.estado = 'compra_chica'; Linea $base1; continue }
+            if ($MaxPorBilletera -gt 0 -and @($est.abiertas | Where-Object { $_.billetera -eq $r.billetera }).Count -ge $MaxPorBilletera) { $base1.estado = 'tope_billetera'; Linea $base1; continue }
+            $w = $est.billeteras[$r.billetera]
+            if ($w -and $w.n -ge 5 -and $w.usd -lt 0) { $base1.estado = 'billetera_mala'; Linea $base1; continue }
+            $su = SolUsd; if (-not $su) { continue }
+            $usd = [Math]::Min($Tope, $est.libre - 2 * $RedSol * $su)
+            if ($usd -lt 1) { $base1.estado = 'sin_plata'; $base1.banca_libre = $est.libre; Linea $base1; continue }
+            $lam = [string][int64]($usd / $su * 1e9)
+            $q1 = Cotizar $WSOL $r.token $lam ([int]($Tolerancia * 100))
+            if (-not $q1) { $base1.estado = 'sin_cotizacion'; Linea $base1; continue }
+            $q2 = $q1   # entra al precio de la cotizacion EN VIVO del momento en que la ve
+            if ($Aterrizaje -gt 0) { $esp = $tVista + $Aterrizaje - (AhoraS); if ($esp -gt 0) { Start-Sleep -Milliseconds ([int]($esp * 1000)) }
+                $q = Cotizar $WSOL $r.token $lam ([int]($Tolerancia * 100)); if ($q) { $q2 = $q } }
+            $tEnt = AhoraS
+            $base1.hora_entrada = Hora $tEnt; $base1.atraso_entrada_s = [Math]::Round($tEnt - $tx, 2); $base1.usd = $usd; $base1.sol_usd = $su
+            $base1.impacto_pct = [Math]::Round(100 * [double]$q2.priceImpactPct, 3)
+            if ([decimal]$q2.outAmount -lt [decimal]$q1.otherAmountThreshold) {
+                $est.libre -= $RedSol * $su; $base1.estado = 'no_lleno'; $base1.banca_libre = $est.libre; Linea $base1
+                "{0}  NO SE LLENA {1,-12} (el precio se fue mas de {2}% en ~{3} s)" -f (Get-Date).ToString('h:mm:ss tt', $inv), $r.nombre, $Tolerancia, $Aterrizaje; continue }
+            $solIn = [double]$lam / 1e9
+            $est.libre -= ($usd + $RedSol * $su)
+            $p = [pscustomobject]@{ id = $id; nombre = $r.nombre; billetera = $r.billetera; token = $r.token; hora_compra_billetera = $r.hora_tx
+                hora_radar = $r.hora_vista; hora_vista = $base1.hora_vista; hora_entrada = $base1.hora_entrada; t_in = $tEnt
+                atraso_radar_s = $base1.atraso_radar_s; atraso_entrada_s = $base1.atraso_entrada_s; usd = $usd; sol_in = $solIn
+                tokens_raw = [string]$q2.outAmount; impacto_pct = $base1.impacto_pct; t_check = 0 }
+            $est.abiertas = @($est.abiertas) + $p
+            "{0}  COMPRA {1,-12} {2:0.00} $ de {3}...  atraso {4} s (radar {5} s)  impacto {6}%" -f (Get-Date).ToString('h:mm:ss tt', $inv), $r.nombre, $usd, $r.token.Substring(0, 6), $base1.atraso_entrada_s, $base1.atraso_radar_s, $base1.impacto_pct
+        }
+    }
+    # Salidas: revisa UNA posicion por vuelta (cada posicion ~cada $CadaPos s), sin pasarse del limite de cotizaciones
+    $abiertas = @($est.abiertas)
+    if ($abiertas.Count) {
+        $iPos = ($iPos + 1) % $abiertas.Count; $p = $abiertas[$iPos]
+        $ahora = AhoraS
+        if ($ahora - [double]$p.t_check -ge $CadaPos) {
+            $p.t_check = $ahora
+            $motivo = $null; $q = $null
+            if ($ahora - [double]$p.t_in -ge $MaxHoras * 3600) { $motivo = 'tiempo' }
+            else {
+                $q = Cotizar $p.token $WSOL $p.tokens_raw 3000
+                if ($q) { $pct = 100 * (([double]$q.outAmount / 1e9 - 2 * $RedSol) / [double]$p.sol_in - 1)
+                    if ($pct -le -$StopLoss) { $motivo = 'stop_loss' } elseif ($pct -ge $TakeProfit) { $motivo = 'take_profit' } }
+            }
+            if ($motivo -and (Cerrar $p $motivo $ahora $q)) { $est.abiertas = @($est.abiertas | Where-Object { $_.id -ne $p.id }) }
+        }
+    }
+    if (((Get-Date) - $ultGuardar).TotalSeconds -ge 30) { Guardar; $ultGuardar = Get-Date }
+    $resto = 1000 - ((Get-Date) - $t0).TotalMilliseconds; if ($resto -gt 0) { Start-Sleep -Milliseconds ([int]$resto) }
+}
+Guardar
+$en = ($est.abiertas | ForEach-Object { [double]$_.usd } | Measure-Object -Sum).Sum
+"Fin. Banca libre {0:0.00} $ + {1:0.00} $ en {2} abiertas (a costo)." -f $est.libre, $en, @($est.abiertas).Count

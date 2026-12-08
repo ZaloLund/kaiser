@@ -10,6 +10,8 @@
 !tools/kaiser_reglas.ps1
 !tools/kaiser_termometro.ps1
 !tools/kaiser_realista.ps1
+!tools/kaiser_real.ps1
+!tools/kaiser_real_resumen.ps1
 !.github/
 !.github/workflows/
 !.github/workflows/kaiser.yml
