@@ -12,7 +12,7 @@
 param([int]$MaxMinutos = 60, [string]$Carpeta = '', [double]$Banca = 40, [double]$Tope = 4, [double]$Tolerancia = 15,
     [double]$StopLoss = 30, [double]$TakeProfit = 50, [double]$MaxHoras = 24, [double]$RedSol = 0.0005,
     [double]$Aterrizaje = 0, [int]$CadaPos = 5, [int]$MaxCotizMin = 50,
-    [double]$MinSolBilletera = 0, [int]$MaxPorBilletera = 0)   # filtros PROPUESTOS (7/12), apagados hasta que Zalo decida
+    [double]$MinSolBilletera = 0, [int]$MaxPorBilletera = 0)   # 7/12 Zalo dijo SI: en la nube van 1 SOL y 2 (ver kaiser.yml)
 $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
 $base = Split-Path $PSScriptRoot -Parent

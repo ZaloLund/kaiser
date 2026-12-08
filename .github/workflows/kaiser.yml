@@ -93,7 +93,7 @@ jobs:
           pwsh -File tools/kaiser_radar.ps1 -Top 100 -MaxMinutos "$MINUTOS" -Carpeta datos/registros -Billeteras "$RUNNER_TEMP/billeteras.csv" > radar.log 2>&1 &
           sleep 5
           pwsh -File tools/kaiser_copia.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros > copia.log 2>&1 &
-          pwsh -File tools/kaiser_real.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros > real.log 2>&1 &   # 7/12: como si fuera de verdad (cotizaciones de Jupiter, plata de mentira)
+          pwsh -File tools/kaiser_real.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros -MinSolBilletera 1 -MaxPorBilletera 2 > real.log 2>&1 &   # 7/12: como si fuera de verdad (cotizaciones de Jupiter, plata de mentira)
           fin=$(( $(date +%s) + MINUTOS * 60 + 60 ))
           ultimo=$(date +%s)
           while [ "$(date +%s)" -lt "$fin" ] && [ -n "$(jobs -r)" ]; do
