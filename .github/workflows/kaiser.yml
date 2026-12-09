@@ -82,7 +82,11 @@ jobs:
         if: steps.ventana.outputs.correr == 'true'
         env:
           BILLETERAS: ${{ secrets.KAISER_BILLETERAS }}
-        run: printf '%s\n' "$BILLETERAS" > "$RUNNER_TEMP/billeteras.csv"
+        run: |
+          # 9/12: si hay LISTA VIVA (lista.yml, se renueva sola cada dia) con 10+ billeteras, se usa esa; si no, la del Secret
+          f=datos/listas/billeteras_vivas.csv
+          if [ -f "$f" ] && [ "$(wc -l < "$f")" -ge 11 ]; then cp "$f" "$RUNNER_TEMP/billeteras.csv"; echo "Lista viva: $(( $(wc -l < "$f") - 1 )) billeteras"
+          else printf '%s\n' "$BILLETERAS" > "$RUNNER_TEMP/billeteras.csv"; echo "Lista del Secret"; fi
 
       - name: Radar + copia (plata de mentira)
         if: steps.ventana.outputs.correr == 'true'

@@ -16,6 +16,8 @@
 !tools/kaiser_trader.ps1
 !tools/kaiser_trader_resumen.ps1
 !tools/kaiser_salidas_sombra.ps1
+!tools/kaiser_billeteras_pnl.ps1
+!tools/kaiser_lista_viva.ps1
 !tools/kaiser_realista.ps1
 !tools/kaiser_real.ps1
 !tools/kaiser_real_resumen.ps1
@@ -24,6 +26,7 @@
 !.github/
 !.github/workflows/
 !.github/workflows/kaiser.yml
+!.github/workflows/lista.yml
 !.github/workflows/resumen.yml
 !.github/workflows/vigia.yml
 !.github/workflows/mantenimiento.yml
