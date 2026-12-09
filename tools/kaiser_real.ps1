@@ -19,8 +19,9 @@ $base = Split-Path $PSScriptRoot -Parent
 $reg = if ($Carpeta) { $Carpeta } else { Join-Path $base 'registros' }
 $fRadar = Join-Path $reg 'kaiser_radar.csv'; $fOut = Join-Path $reg 'kaiser_real.csv'; $fEstado = Join-Path $reg 'kaiser_real_estado.json'
 $WSOL = 'So11111111111111111111111111111111111111112'
-$CAB = 'id,nombre,billetera,token,hora_compra_billetera,hora_radar,hora_vista,hora_entrada,atraso_radar_s,atraso_entrada_s,usd,sol_in,impacto_pct,estado,hora_salida,motivo,atraso_salida_s,sol_out,resultado_usd,resultado_pct,sol_usd,banca_libre'
+$CAB = 'id,nombre,billetera,token,hora_compra_billetera,hora_radar,hora_vista,hora_entrada,atraso_radar_s,atraso_entrada_s,usd,sol_in,impacto_pct,estado,hora_salida,motivo,atraso_salida_s,sol_out,resultado_usd,resultado_pct,sol_usd,banca_libre,btc_15m_pct,btc_1h_pct'
 if (-not (Test-Path $fOut)) { Add-Content $fOut $CAB -Encoding UTF8 }
+else { $lin = [IO.File]::ReadAllLines($fOut); if ($lin.Count -and $lin[0].Trim([char]0xFEFF) -ne $CAB) { $lin[0] = $CAB; [IO.File]::WriteAllLines($fOut, $lin, [Text.UTF8Encoding]::new($false)) } }
 function Unix([string]$h) { [DateTimeOffset]::new([datetime]::ParseExact($h, 'yyyy-MM-dd HH:mm:ss', $inv)).ToUnixTimeSeconds() }
 function AhoraS { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0 }
 function Hora([double]$s) { [DateTimeOffset]::FromUnixTimeMilliseconds([int64]($s * 1000)).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss', $inv) }
@@ -43,6 +44,11 @@ function Cotizar([string]$in, [string]$out, [string]$monto, [int]$bps) {
 }
 $solUsd = 0; $tSol = 0
 function SolUsd { if ((AhoraS) - $script:tSol -gt 60 -or -not $script:solUsd) { try { $script:solUsd = [double](Invoke-RestMethod 'https://api.exchange.coinbase.com/products/SOL-USD/ticker' -Headers @{ 'User-Agent' = 'kaiser' } -TimeoutSec 8).price; $script:tSol = AhoraS } catch {} }; $script:solUsd }
+# 8/12: BTC en SOMBRA (no pausa nada): cuanto cambio BTC en 15 min y 1 h al entrar, para medir si conviene pausar (Fed, miedo)
+$btcV = $null; $tBtc = 0
+function Btc { if ((AhoraS) - $script:tBtc -gt 60) { try { $f = [DateTimeOffset]::UtcNow; $u = "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60&start=$($f.AddMinutes(-70).ToString('yyyy-MM-ddTHH:mm:ssZ'))&end=$($f.ToString('yyyy-MM-ddTHH:mm:ssZ'))"
+    $v = @(Invoke-RestMethod $u -Headers @{ 'User-Agent' = 'kaiser' } -TimeoutSec 8); if ($v.Count -eq 1) { $v = @($v[0]) }   # Coinbase: la mas nueva primero
+    if ($v.Count -ge 61) { $a = [double]$v[0][4]; $script:btcV = @{ m15 = [Math]::Round(100 * ($a / [double]$v[15][4] - 1), 3); h1 = [Math]::Round(100 * ($a / [double]$v[60][4] - 1), 3) }; $script:tBtc = AhoraS } } catch {} }; $script:btcV }
 # --- estado ---
 $est = @{ libre = $Banca; abiertas = @(); billeteras = @{} }
 if (Test-Path $fEstado) {
@@ -69,7 +75,7 @@ function Cerrar($p, [string]$motivo, [double]$tAviso, $qAviso) {
         hora_radar = $p.hora_radar; hora_vista = $p.hora_vista; hora_entrada = $p.hora_entrada; atraso_radar_s = $p.atraso_radar_s; atraso_entrada_s = $p.atraso_entrada_s
         usd = $p.usd; sol_in = $p.sol_in; impacto_pct = $p.impacto_pct; estado = 'cerrada'; hora_salida = (Hora $tFin); motivo = $motivo
         atraso_salida_s = [Math]::Round($tFin - $tAviso, 2); sol_out = $solOut; resultado_usd = $resUsd
-        resultado_pct = 100 * (($solOut - $RedSol) / $p.sol_in - 1); sol_usd = $su; banca_libre = $est.libre }
+        resultado_pct = 100 * (($solOut - $RedSol) / $p.sol_in - 1); sol_usd = $su; banca_libre = $est.libre; btc_15m_pct = $p.btc_15m_pct; btc_1h_pct = $p.btc_1h_pct }
     "{0}  CIERRA {1,-12} {2,-11} {3,7:+0.0;-0.0}%  {4,6:+0.00;-0.00} $   banca libre {5:0.00} $" -f (Get-Date).ToString('h:mm:ss tt', $inv), $p.nombre, $motivo, (100 * (($solOut - $RedSol) / $p.sol_in - 1)), $resUsd, $est.libre
     $true
 }
@@ -109,6 +115,7 @@ while ((Get-Date) -lt $finT) {
                 $q = Cotizar $WSOL $r.token $lam ([int]($Tolerancia * 100)); if ($q) { $q2 = $q } }
             $tEnt = AhoraS
             $base1.hora_entrada = Hora $tEnt; $base1.atraso_entrada_s = [Math]::Round($tEnt - $tx, 2); $base1.usd = $usd; $base1.sol_usd = $su
+            $b = Btc; if ($b) { $base1.btc_15m_pct = $b.m15; $base1.btc_1h_pct = $b.h1 }
             $base1.impacto_pct = [Math]::Round(100 * [double]$q2.priceImpactPct, 3)
             if ([decimal]$q2.outAmount -lt [decimal]$q1.otherAmountThreshold) {
                 $est.libre -= $RedSol * $su; $base1.estado = 'no_lleno'; $base1.banca_libre = $est.libre; Linea $base1
@@ -118,7 +125,7 @@ while ((Get-Date) -lt $finT) {
             $p = [pscustomobject]@{ id = $id; nombre = $r.nombre; billetera = $r.billetera; token = $r.token; hora_compra_billetera = $r.hora_tx
                 hora_radar = $r.hora_vista; hora_vista = $base1.hora_vista; hora_entrada = $base1.hora_entrada; t_in = $tEnt
                 atraso_radar_s = $base1.atraso_radar_s; atraso_entrada_s = $base1.atraso_entrada_s; usd = $usd; sol_in = $solIn
-                tokens_raw = [string]$q2.outAmount; impacto_pct = $base1.impacto_pct; t_check = 0 }
+                tokens_raw = [string]$q2.outAmount; impacto_pct = $base1.impacto_pct; t_check = 0; btc_15m_pct = $base1.btc_15m_pct; btc_1h_pct = $base1.btc_1h_pct }
             $est.abiertas = @($est.abiertas) + $p
             "{0}  COMPRA {1,-12} {2:0.00} $ de {3}...  atraso {4} s (radar {5} s)  impacto {6}%" -f (Get-Date).ToString('h:mm:ss tt', $inv), $r.nombre, $usd, $r.token.Substring(0, 6), $base1.atraso_entrada_s, $base1.atraso_radar_s, $base1.impacto_pct
         }
