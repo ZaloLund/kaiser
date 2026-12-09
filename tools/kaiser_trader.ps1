@@ -1,10 +1,10 @@
 # kaiser_trader.ps1 - KAISER TRADER PROPIO (8/12, OK de Zalo). Plata de MENTIRA: nunca billetera, nunca firma, nunca manda
 # una orden. Kaiser decide SOLO que comprar y cuando vender, con 5 estrategias en paralelo, cada una con su banca de $40:
-#   A momentum   par de 30-120 min, liq >= $10k, sube 5 %+ en 5 min con mas compras que ventas y volumen en aumento
+#   A momentum   par de 30-120 min, liq >= $10k, ARRANCA (+3 a +15 % en 5 min, h1 <= +100 %) con mas compras que ventas y volumen en aumento
 #   B narrativa  token del radar de narrativa con liq >= $5k, subiendo en 5 min y con mas compras que ventas
 #   C consenso   2+ billeteras de las que seguimos compraron el mismo token en 30 min
 #   D rebote     par de 2 h+, liq >= $20k, cayo 30 %+ en 1 h y vuelve a tener compras (sube en 5 min)
-#   E control    token al AZAR del mismo universo (liq >= $5k), ~1 cada 10 min: para saber si las senales le ganan a la suerte
+#   E control    token al AZAR del mismo universo (liq >= $5k), ~1 cada 30 min, siempre $4 aunque no tenga banca: para saber si las senales le ganan a la suerte
 # Antes de comprar: RugCheck (sin mint/freeze, sin riesgos «danger», top 10 <= 30 %). Compra $4 con cotizacion REAL de
 # Jupiter al momento de la senal (atraso medido) y vende con cotizaciones reales de venta (TP/SL/tiempo por estrategia).
 # Universo: tokens recientes de DexScreener (perfiles y boosts), los del radar de narrativa y los que compran las billeteras.
@@ -18,7 +18,7 @@ $reg = if ($Carpeta) { $Carpeta } else { Join-Path $base 'registros' }
 $fOut = Join-Path $reg 'trader.csv'; $fEst = Join-Path $reg 'trader_estado.json'
 $fRadar = Join-Path $reg 'kaiser_radar.csv'; $fNarr = Join-Path $reg 'narrativa_seguimiento.json'
 $WSOL = 'So11111111111111111111111111111111111111112'
-$REGLAS = @{ A = @{ tp = 50; sl = 25; h = 6 }; B = @{ tp = 50; sl = 30; h = 6 }; C = @{ tp = 50; sl = 30; h = 24 }; D = @{ tp = 30; sl = 20; h = 6 }; E = @{ tp = 50; sl = 30; h = 6 } }
+$REGLAS = @{ A = @{ tp = 50; sl = 30; h = 6 }; B = @{ tp = 50; sl = 30; h = 6 }; C = @{ tp = 50; sl = 30; h = 24 }; D = @{ tp = 30; sl = 20; h = 6 }; E = @{ tp = 50; sl = 30; h = 6 } }
 $CAB = 'estrategia,token,simbolo,motivo_entrada,hora_senal,hora_entrada,atraso_s,usd,sol_in,impacto_pct,liq_usd,edad_h,hora_salida,motivo,sol_out,resultado_usd,resultado_pct,sol_usd,banca_libre'
 if (-not (Test-Path $fOut)) { Add-Content $fOut $CAB -Encoding UTF8 }
 $H = @{ 'User-Agent' = 'kaiser-trader' }
@@ -58,6 +58,15 @@ if (Test-Path $fEst) {
     foreach ($p in $j.bancas.PSObject.Properties) { $est.bancas[$p.Name] = [double]$p.Value }
     $est.abiertas = @($j.abiertas | ForEach-Object { $_ } | Where-Object { $_ })
     if ($j.vistos) { foreach ($p in $j.vistos.PSObject.Properties) { $est.vistos[$p.Name] = [double]$p.Value } }
+}
+# 9/12: la banca se rehace con el libro (trader.csv + abiertas). Antes se perdian posiciones entre corridas y la banca quedaba corrida.
+$libro = @(Import-Csv $fOut)
+foreach ($k in @($REGLAS.Keys)) {
+    $cer = ($libro | Where-Object estrategia -eq $k | ForEach-Object { [double]::Parse($_.resultado_usd, $inv) } | Measure-Object -Sum).Sum
+    $abi = (@($est.abiertas | Where-Object estrategia -eq $k) | ForEach-Object { [double]$_.usd + 0.05 } | Measure-Object -Sum).Sum
+    $esp = $Banca + [double]$cer - [double]$abi
+    if ([Math]::Abs($esp - $est.bancas[$k]) -gt 0.5) { "  banca {0}: guardada {1:0.00} $ -> segun el libro {2:0.00} $" -f $k, $est.bancas[$k], $esp }
+    $est.bancas[$k] = $esp
 }
 function Guardar { $est | ConvertTo-Json -Depth 5 | Set-Content $fEst -Encoding UTF8 }
 # --- universo ---
@@ -103,8 +112,9 @@ function Pares([string[]]$mints) {
 }
 function Abrir([string]$e, [string]$m, $p, [string]$por) {
     if (@($est.abiertas | Where-Object { $_.estrategia -eq $e -and $_.token -eq $m }).Count) { return }
+    if ($est.vistos.ContainsKey("$e|$m") -and (AhoraS) - $est.vistos["$e|$m"] -lt 6 * 3600) { return }   # 9/12: no volver a entrar al mismo token en 6 h
     $tSen = AhoraS; $su = SolUsd; if (-not $su) { return }
-    $usd = [Math]::Min($Tope, $est.bancas[$e] - 2 * $RedSol * $su); if ($usd -lt 1) { return }
+    $usd = if ($e -eq 'E') { $Tope } else { [Math]::Min($Tope, $est.bancas[$e] - 2 * $RedSol * $su) }; if ($usd -lt 1) { return }   # E (control) mide siempre con $4, aunque su banca no alcance
     if (-not (Seguro $m)) { return }
     $lam = [string][int64]($usd / $su * 1e9)
     $q = Cotizar $WSOL $m $lam 1500; if (-not $q) { return }
@@ -122,6 +132,8 @@ function Cerrar($x, [string]$motivo, $q) {
     if (-not $q -and $motivo -ne 'tiempo') { return $false }
     $resUsd = ($solOut - [double]$x.sol_in - $RedSol) * $su
     $est.bancas[$x.estrategia] += $solOut * $su
+    $est.vistos["$($x.estrategia)|$($x.token)"] = AhoraS
+    foreach ($kv in @($est.vistos.Keys)) { if ((AhoraS) - $est.vistos[$kv] -gt 6 * 3600) { $est.vistos.Remove($kv) } }
     $fila = @($x.estrategia, $x.token, $x.simbolo, $x.motivo_entrada, (Hora $x.t_senal), (Hora $x.t_in), $x.atraso_s, $x.usd, $x.sol_in, $x.impacto_pct, $x.liq, $x.edad_h,
         (Hora (AhoraS)), $motivo, $solOut, $resUsd, (100 * (($solOut - $RedSol) / [double]$x.sol_in - 1)), $su, $est.bancas[$x.estrategia]) | ForEach-Object { Limpio $_ }
     for ($i = 0; $i -lt 5; $i++) { try { Add-Content $fOut ($fila -join ',') -Encoding UTF8; break } catch { Start-Sleep -Milliseconds 200 } }
@@ -140,12 +152,14 @@ while ((Get-Date) -lt $fin) {
         $pares = if ($u.Count) { Pares @($u.Keys) } else { @{} }
         foreach ($m in $pares.Keys) {
             $p = $pares[$m]
-            if ($p.edad_h -ge 0.5 -and $p.edad_h -le 2 -and $p.liq -ge 10000 -and $p.m5 -ge 5 -and $p.b5 -gt 1.2 * $p.s5 -and $p.v5 -ge 1.5 * $p.vh1 / 12) { Abrir 'A' $m $p ("m5 +{0}% compras {1}/{2}" -f $p.m5, $p.b5, $p.s5) }
-            if ($u[$m] -eq 'narrativa' -and $p.liq -ge 5000 -and $p.m5 -gt 0 -and $p.b5 -gt $p.s5) { Abrir 'B' $m $p ("narrativa m5 +{0}%" -f $p.m5) }
+            # A (9/12): antes compraba DESPUES del salto (m5 +18 a +97 %) y caia al SL. Ahora solo el arranque: m5 +3 a +15 %, h1 no parabolico.
+            if ($p.edad_h -ge 0.5 -and $p.edad_h -le 2 -and $p.liq -ge 10000 -and $p.m5 -ge 3 -and $p.m5 -le 15 -and $p.h1 -le 100 -and $p.b5 -gt 1.2 * $p.s5 -and $p.v5 -ge 1.5 * $p.vh1 / 12) { Abrir 'A' $m $p ("m5 +{0}% h1 {1}% compras {2}/{3}" -f $p.m5, $p.h1, $p.b5, $p.s5) }
+            # B (9/12): los tokens de narrativa siguen en la curva de pump.fun (DexScreener da liq $0); se acepta liq 0 si mueve $10k+ por hora
+            if ($u[$m] -eq 'narrativa' -and ($p.liq -ge 5000 -or $p.vh1 -ge 10000) -and $p.m5 -gt 0 -and $p.b5 -gt $p.s5) { Abrir 'B' $m $p ("narrativa m5 +{0}% vol1h {1:0}" -f $p.m5, $p.vh1) }
             if ($cons[$m] -ge 2) { Abrir 'C' $m $p ("{0} billeteras en 30 min" -f $cons[$m]) }
             if ($p.edad_h -ge 2 -and $p.liq -ge 20000 -and $p.h1 -le -30 -and $p.m5 -gt 0 -and $p.b5 -gt $p.s5) { Abrir 'D' $m $p ("h1 {0}% y rebota m5 +{1}%" -f $p.h1, $p.m5) }
         }
-        if ((AhoraS) - $tE -ge 600) {
+        if ((AhoraS) - $tE -ge 1800) {
             $cand = @($pares.Keys | Where-Object { $pares[$_].liq -ge 5000 })
             if ($cand.Count) { $tE = AhoraS; $m = $cand[$rnd.Next($cand.Count)]; Abrir 'E' $m $pares[$m] 'azar' }
         }
