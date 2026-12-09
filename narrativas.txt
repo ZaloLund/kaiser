@@ -1,0 +1,33 @@
+# RADAR DE NARRATIVA de Kaiser (8/12): una palabra o frase por linea. Kaiser busca tokens NUEVOS de Solana cuyo nombre o
+# simbolo la contenga y mide EN SOMBRA (plata de mentira, nunca compra) cuanto suben en las primeras horas.
+# Para agregar: escribir la palabra abajo (Zalo o Z la pasan; se sube al repo y entra en la proxima corrida).
+# Las lineas con # no cuentan. Mejor palabras cortas y concretas (2+ letras); en ingles, que es como se llaman los tokens.
+
+# Fechas: diciembre y fin de ano
+christmas
+xmas
+santa
+grinch
+2027
+new year
+
+# Politica y famosos
+trump
+elon
+musk
+
+# Mercado y noticias
+fed
+powell
+rate cut
+etf
+
+# Tecnologia e IA
+ai agent
+gpt
+openai
+
+# Juegos y cultura
+gta
+gta 6
+world cup

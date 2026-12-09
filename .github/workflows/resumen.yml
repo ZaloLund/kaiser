@@ -38,6 +38,8 @@ jobs:
             pwsh -File tools/kaiser_realista.ps1 -Carpeta datos/registros -Banca 40 -Tope 4 | head -n 4   # MODO REALISTA (6/12, OK de Zalo: banca $40, tope $4)
             echo
             pwsh -File tools/kaiser_real_resumen.ps1 -Carpeta datos/registros | head -n 5   # 7/12: modo como si fuera de verdad
+            echo
+            pwsh -File tools/kaiser_narrativa_resumen.ps1 -Carpeta datos/registros | head -n 4   # 8/12: radar de narrativa (en sombra)
           } > resumen.txt
           cat resumen.txt
           curl -s -H "Title: KAISER resumen del dia (plata de mentira)" --data-binary @resumen.txt "https://ntfy.sh/$NTFY_TOPIC" > /dev/null

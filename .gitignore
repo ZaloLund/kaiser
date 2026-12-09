@@ -2,6 +2,7 @@
 *
 !.gitignore
 !README.md
+!narrativas.txt
 !tools/
 !tools/kaiser_radar.ps1
 !tools/kaiser_copia.ps1
@@ -12,6 +13,8 @@
 !tools/kaiser_realista.ps1
 !tools/kaiser_real.ps1
 !tools/kaiser_real_resumen.ps1
+!tools/kaiser_narrativa.ps1
+!tools/kaiser_narrativa_resumen.ps1
 !.github/
 !.github/workflows/
 !.github/workflows/kaiser.yml
