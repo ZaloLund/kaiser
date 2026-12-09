@@ -9,7 +9,7 @@
 # Jupiter al momento de la senal (atraso medido) y vende con cotizaciones reales de venta (TP/SL/tiempo por estrategia).
 # Universo: tokens recientes de DexScreener (perfiles y boosts), los del radar de narrativa y los que compran las billeteras.
 # Registro: trader.csv (una fila por trade cerrado) y trader_estado.json (bancas y abiertas). Resumen: kaiser_trader_resumen.ps1
-param([int]$MaxMinutos = 60, [string]$Carpeta = '', [double]$Banca = 40, [double]$Tope = 4, [int]$MaxCotizMin = 40,
+param([int]$MaxMinutos = 60, [string]$Carpeta = '', [double]$Banca = 40, [double]$Tope = 4, [int]$MaxCotizMin = 40, [switch]$UsarFranjas,
     [int]$CadaPos = 10, [double]$RedSol = 0.0005)
 $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
@@ -19,8 +19,16 @@ $fOut = Join-Path $reg 'trader.csv'; $fEst = Join-Path $reg 'trader_estado.json'
 $fRadar = Join-Path $reg 'kaiser_radar.csv'; $fNarr = Join-Path $reg 'narrativa_seguimiento.json'
 $WSOL = 'So11111111111111111111111111111111111111112'
 $REGLAS = @{ A = @{ tp = 50; sl = 30; h = 6 }; B = @{ tp = 50; sl = 30; h = 6 }; C = @{ tp = 50; sl = 30; h = 24 }; D = @{ tp = 30; sl = 20; h = 6 }; E = @{ tp = 50; sl = 30; h = 6 } }
-$CAB = 'estrategia,token,simbolo,motivo_entrada,hora_senal,hora_entrada,atraso_s,usd,sol_in,impacto_pct,liq_usd,edad_h,hora_salida,motivo,sol_out,resultado_usd,resultado_pct,sol_usd,banca_libre'
+$CAB = 'estrategia,token,simbolo,motivo_entrada,hora_senal,hora_entrada,atraso_s,usd,sol_in,impacto_pct,liq_usd,edad_h,hora_salida,motivo,sol_out,resultado_usd,resultado_pct,sol_usd,banca_libre,franja,franja_estado'
 if (-not (Test-Path $fOut)) { Add-Content $fOut $CAB -Encoding UTF8 }
+else { $lin = [IO.File]::ReadAllLines($fOut); if ($lin.Count -and $lin[0].Trim([char]0xFEFF) -ne $CAB) { $lin[0] = $CAB; [IO.File]::WriteAllLines($fOut, $lin, [Text.UTF8Encoding]::new($false)) } }
+# 9/12: la HORA como variable (kaiser_franjas.ps1), por estrategia. Sombra: cada compra anota franja y estado; con
+# -UsarFranjas (apagado) compra a la mitad en las franjas malas de esa estrategia.
+. (Join-Path $PSScriptRoot 'kaiser_franjas.ps1')
+$tabsF = @{}; $tTabsF = 0
+function EstadoFranja([string]$e) {
+    if ((AhoraS) - $script:tTabsF -gt 3600) { $todo = @(LeerCsv $fOut); $script:tabsF = @{}; foreach ($k in 'A', 'B', 'C', 'D', 'E') { $script:tabsF[$k] = TablaFranjas @($todo | Where-Object estrategia -eq $k) 'hora_entrada' 'resultado_usd' }; $script:tTabsF = AhoraS }
+    $k = Franja (Get-Date); @{ franja = $k; estado = $script:tabsF[$e][$k].estado } }
 $H = @{ 'User-Agent' = 'kaiser-trader' }
 function AhoraS { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0 }
 function Hora([double]$s) { [DateTimeOffset]::FromUnixTimeMilliseconds([int64]($s * 1000)).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss', $inv) }
@@ -135,6 +143,7 @@ function Abrir([string]$e, [string]$m, $p, [string]$por) {
     $tSen = AhoraS; $su = SolUsd; if (-not $su) { return }
     $usd = if ($e -eq 'E') { $Tope } else { [Math]::Min($Tope, $est.bancas[$e] - 2 * $RedSol * $su) }; if ($usd -lt 1) { return }   # E (control) mide siempre con $4, aunque su banca no alcance
     if (Frenado $e) { return }
+    $fr = EstadoFranja $e; if ($UsarFranjas -and $fr.estado -eq 'mala' -and $e -ne 'E') { $usd = [Math]::Min($usd, $Tope / 2) }
     if (-not (Seguro $m)) { return }
     $lam = [string][int64]($usd / $su * 1e9)
     $q = Cotizar $WSOL $m $lam 1500; if (-not $q) { return }
@@ -142,7 +151,7 @@ function Abrir([string]$e, [string]$m, $p, [string]$por) {
     $est.bancas[$e] -= ($usd + $RedSol * $su)
     $est.abiertas = @($est.abiertas) + [pscustomobject]@{ estrategia = $e; token = $m; simbolo = $p.simbolo; motivo_entrada = $por; t_senal = $tSen; t_in = $tEnt
         atraso_s = [Math]::Round($tEnt - $tSen, 2); usd = $usd; sol_in = [double]$lam / 1e9; tokens_raw = [string]$q.outAmount
-        impacto_pct = [Math]::Round(100 * [double]$q.priceImpactPct, 3); liq = $p.liq; edad_h = [Math]::Round($p.edad_h, 2); t_check = 0 }
+        impacto_pct = [Math]::Round(100 * [double]$q.priceImpactPct, 3); liq = $p.liq; edad_h = [Math]::Round($p.edad_h, 2); t_check = 0; franja = $fr.franja; franja_estado = $fr.estado }
     "{0}  [{1}] COMPRA {2,-10} {3:0.00} $  ({4})  atraso {5} s" -f (Get-Date).ToString('h:mm:ss tt', $inv), $e, $p.simbolo, $usd, $por, [Math]::Round($tEnt - $tSen, 2)
 }
 function Cerrar($x, [string]$motivo, $q) {
@@ -155,7 +164,7 @@ function Cerrar($x, [string]$motivo, $q) {
     $est.vistos["$($x.estrategia)|$($x.token)"] = AhoraS
     foreach ($kv in @($est.vistos.Keys)) { if ((AhoraS) - $est.vistos[$kv] -gt 6 * 3600) { $est.vistos.Remove($kv) } }
     $fila = @($x.estrategia, $x.token, $x.simbolo, $x.motivo_entrada, (Hora $x.t_senal), (Hora $x.t_in), $x.atraso_s, $x.usd, $x.sol_in, $x.impacto_pct, $x.liq, $x.edad_h,
-        (Hora (AhoraS)), $motivo, $solOut, $resUsd, (100 * (($solOut - $RedSol) / [double]$x.sol_in - 1)), $su, $est.bancas[$x.estrategia]) | ForEach-Object { Limpio $_ }
+        (Hora (AhoraS)), $motivo, $solOut, $resUsd, (100 * (($solOut - $RedSol) / [double]$x.sol_in - 1)), $su, $est.bancas[$x.estrategia], $x.franja, $x.franja_estado) | ForEach-Object { Limpio $_ }
     for ($i = 0; $i -lt 5; $i++) { try { Add-Content $fOut ($fila -join ',') -Encoding UTF8; break } catch { Start-Sleep -Milliseconds 200 } }
     $tf = AhoraS; [void]$cierres[$x.estrategia].Add(@{ t = $tf; r = $resUsd; dia = (DiaLA $tf); diaIn = (DiaLA ([double]$x.t_in)) })
     "{0}  [{1}] CIERRA {2,-10} {3,-11} {4,6:+0.00;-0.00} $  banca {5:0.00} $" -f (Get-Date).ToString('h:mm:ss tt', $inv), $x.estrategia, $x.simbolo, $motivo, $resUsd, $est.bancas[$x.estrategia]

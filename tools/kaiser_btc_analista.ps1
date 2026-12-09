@@ -126,6 +126,11 @@ function Analizar {
     $sug = if ($ctx) { 'esperar' } elseif ($pt -ge $Umbral) { 'Up' } elseif ($pt -le -$Umbral) { 'Down' } else { 'esperar' }
     $conf = if ($sug -eq 'esperar') { 50 } else { [Math]::Min(95, [Math]::Round(50 + 6 * [Math]::Abs($pt))) }
     if ($ctx) { $mot.Insert(0, "contexto:$ctx") }
+    # 9/12 (dato de Zeta): de 0:00 a 6:30 LA (sesion de Europa) la sugerencia perdia (-2.8c). Se sigue publicando, pero con
+    # confianza BAJA (max 45) para que Zeta la separe; se revisa cuando haya mas datos.
+    $tzLA = [TimeZoneInfo]::FindSystemTimeZoneById($(if ($IsLinux) { 'America/Los_Angeles' } else { 'Pacific Standard Time' }))
+    $hLA = [TimeZoneInfo]::ConvertTime($ahora, $tzLA); $minLA = $hLA.Hour * 60 + $hLA.Minute
+    if ($sug -ne 'esperar' -and $minLA -lt 390) { $conf = [Math]::Min($conf, 45); $mot.Insert(0, 'franja_europa(baja_confianza)') }
     $fmt = { param($x) switch ($x) { 1 { 'up' } -1 { 'down' } default { 'neutral' } } }
     [ordered]@{
         hora_utc = $ahora.ToString('yyyy-MM-ddTHH:mm:00Z', $inv); btc = $p; sugerencia = $sug; confianza = $conf; puntaje = $pt

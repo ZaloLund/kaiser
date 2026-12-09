@@ -12,7 +12,7 @@
 param([int]$MaxMinutos = 60, [string]$Carpeta = '', [double]$Banca = 40, [double]$Tope = 4, [double]$Tolerancia = 15,
     [double]$StopLoss = 30, [double]$TakeProfit = 50, [double]$MaxHoras = 24, [double]$RedSol = 0.0005,
     [double]$Aterrizaje = 0, [int]$CadaPos = 5, [int]$MaxCotizMin = 50,
-    [double]$MinSolBilletera = 0, [int]$MaxPorBilletera = 0)   # 7/12 Zalo dijo SI: en la nube van 1 SOL y 2 (ver kaiser.yml)
+    [double]$MinSolBilletera = 0, [int]$MaxPorBilletera = 0, [switch]$UsarFranjas)   # 7/12 Zalo dijo SI: en la nube van 1 SOL y 2 (ver kaiser.yml)
 $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
 $base = Split-Path $PSScriptRoot -Parent
@@ -27,7 +27,7 @@ function Contexto([string]$m) { try { $ps = @(Invoke-RestMethod "https://api.dex
     $p = $ps | Sort-Object { [double]$_.liquidity.usd } -Descending | Select-Object -First 1; if (-not $p) { return $null }
     @{ m5 = [double]$p.priceChange.m5; h1 = [double]$p.priceChange.h1; liq = [Math]::Round([double]$p.liquidity.usd); edad = $(if ($p.pairCreatedAt) { [Math]::Round(((AhoraS) * 1000 - [double]$p.pairCreatedAt) / 3600000, 2) } else { '' }) } } catch { $null } }
 $WSOL = 'So11111111111111111111111111111111111111112'
-$CAB = 'id,nombre,billetera,token,hora_compra_billetera,hora_radar,hora_vista,hora_entrada,atraso_radar_s,atraso_entrada_s,usd,sol_in,impacto_pct,estado,hora_salida,motivo,atraso_salida_s,sol_out,resultado_usd,resultado_pct,sol_usd,banca_libre,btc_15m_pct,btc_1h_pct,sol_billetera,tok_m5_pct,tok_h1_pct,tok_liq_usd,tok_edad_h'
+$CAB = 'id,nombre,billetera,token,hora_compra_billetera,hora_radar,hora_vista,hora_entrada,atraso_radar_s,atraso_entrada_s,usd,sol_in,impacto_pct,estado,hora_salida,motivo,atraso_salida_s,sol_out,resultado_usd,resultado_pct,sol_usd,banca_libre,btc_15m_pct,btc_1h_pct,sol_billetera,tok_m5_pct,tok_h1_pct,tok_liq_usd,tok_edad_h,franja,franja_estado'
 if (-not (Test-Path $fOut)) { Add-Content $fOut $CAB -Encoding UTF8 }
 else { $lin = [IO.File]::ReadAllLines($fOut); if ($lin.Count -and $lin[0].Trim([char]0xFEFF) -ne $CAB) { $lin[0] = $CAB; [IO.File]::WriteAllLines($fOut, $lin, [Text.UTF8Encoding]::new($false)) } }
 function Unix([string]$h) { [DateTimeOffset]::new([datetime]::ParseExact($h, 'yyyy-MM-dd HH:mm:ss', $inv)).ToUnixTimeSeconds() }
@@ -57,6 +57,11 @@ $btcV = $null; $tBtc = 0
 function Btc { if ((AhoraS) - $script:tBtc -gt 60) { try { $f = [DateTimeOffset]::UtcNow; $u = "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60&start=$($f.AddMinutes(-70).ToString('yyyy-MM-ddTHH:mm:ssZ'))&end=$($f.ToString('yyyy-MM-ddTHH:mm:ssZ'))"
     $v = @(Invoke-RestMethod $u -Headers @{ 'User-Agent' = 'kaiser' } -TimeoutSec 8); if ($v.Count -eq 1) { $v = @($v[0]) }   # Coinbase: la mas nueva primero
     if ($v.Count -ge 61) { $a = [double]$v[0][4]; $script:btcV = @{ m15 = [Math]::Round(100 * ($a / [double]$v[15][4] - 1), 3); h1 = [Math]::Round(100 * ($a / [double]$v[60][4] - 1), 3) }; $script:tBtc = AhoraS } } catch {} }; $script:btcV }
+# 9/12: la HORA como variable (kaiser_franjas.ps1). Sombra: anota franja y estado; -UsarFranjas compra a la mitad en las malas.
+. (Join-Path $PSScriptRoot 'kaiser_franjas.ps1')
+$tabF = $null; $tTabF = 0
+function EstadoFranja { if (-not $script:tabF -or (AhoraS) - $script:tTabF -gt 3600) { $script:tabF = TablaFranjas @(LeerCsv $fOut | Where-Object estado -eq 'cerrada') 'hora_entrada' 'resultado_usd'; $script:tTabF = AhoraS }
+    $k = Franja (Get-Date); @{ franja = $k; estado = $script:tabF[$k].estado } }
 # --- estado ---
 $est = @{ libre = $Banca; abiertas = @(); billeteras = @{} }
 if (Test-Path $fEstado) {
@@ -84,7 +89,7 @@ function Cerrar($p, [string]$motivo, [double]$tAviso, $qAviso) {
         usd = $p.usd; sol_in = $p.sol_in; impacto_pct = $p.impacto_pct; estado = 'cerrada'; hora_salida = (Hora $tFin); motivo = $motivo
         atraso_salida_s = [Math]::Round($tFin - $tAviso, 2); sol_out = $solOut; resultado_usd = $resUsd
         resultado_pct = 100 * (($solOut - $RedSol) / $p.sol_in - 1); sol_usd = $su; banca_libre = $est.libre; btc_15m_pct = $p.btc_15m_pct; btc_1h_pct = $p.btc_1h_pct
-        sol_billetera = $p.sol_billetera; tok_m5_pct = $p.tok_m5_pct; tok_h1_pct = $p.tok_h1_pct; tok_liq_usd = $p.tok_liq_usd; tok_edad_h = $p.tok_edad_h }
+        sol_billetera = $p.sol_billetera; tok_m5_pct = $p.tok_m5_pct; tok_h1_pct = $p.tok_h1_pct; tok_liq_usd = $p.tok_liq_usd; tok_edad_h = $p.tok_edad_h; franja = $p.franja; franja_estado = $p.franja_estado }
     "{0}  CIERRA {1,-12} {2,-11} {3,7:+0.0;-0.0}%  {4,6:+0.00;-0.00} $   banca libre {5:0.00} $" -f (Get-Date).ToString('h:mm:ss tt', $inv), $p.nombre, $motivo, (100 * (($solOut - $RedSol) / $p.sol_in - 1)), $resUsd, $est.libre
     $true
 }
@@ -115,6 +120,7 @@ while ((Get-Date) -lt $finT) {
             if ($w -and $w.n -ge 5 -and $w.usd -lt 0) { $base1.estado = 'billetera_mala'; Linea $base1; continue }
             $su = SolUsd; if (-not $su) { continue }
             $usd = [Math]::Min($Tope, $est.libre - 2 * $RedSol * $su)
+            $fr = EstadoFranja; if ($UsarFranjas -and $fr.estado -eq 'mala') { $usd = [Math]::Min($usd, $Tope / 2) }
             if ($usd -lt 1) { $base1.estado = 'sin_plata'; $base1.banca_libre = $est.libre; Linea $base1; continue }
             $lam = [string][int64]($usd / $su * 1e9)
             $q1 = Cotizar $WSOL $r.token $lam ([int]($Tolerancia * 100))
@@ -135,7 +141,7 @@ while ((Get-Date) -lt $finT) {
                 hora_radar = $r.hora_vista; hora_vista = $base1.hora_vista; hora_entrada = $base1.hora_entrada; t_in = $tEnt
                 atraso_radar_s = $base1.atraso_radar_s; atraso_entrada_s = $base1.atraso_entrada_s; usd = $usd; sol_in = $solIn
                 tokens_raw = [string]$q2.outAmount; impacto_pct = $base1.impacto_pct; t_check = 0; btc_15m_pct = $base1.btc_15m_pct; btc_1h_pct = $base1.btc_1h_pct
-                sol_billetera = $r.sol; tok_m5_pct = ''; tok_h1_pct = ''; tok_liq_usd = ''; tok_edad_h = '' }
+                sol_billetera = $r.sol; tok_m5_pct = ''; tok_h1_pct = ''; tok_liq_usd = ''; tok_edad_h = ''; franja = $fr.franja; franja_estado = $fr.estado }
             $cx = Contexto $r.token   # despues de entrar: no suma atraso a la entrada
             if ($cx) { $p.tok_m5_pct = $cx.m5; $p.tok_h1_pct = $cx.h1; $p.tok_liq_usd = $cx.liq; $p.tok_edad_h = $cx.edad }
             Tray $id 0 0

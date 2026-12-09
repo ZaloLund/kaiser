@@ -42,6 +42,7 @@ jobs:
             pwsh -File tools/kaiser_narrativa_resumen.ps1 -Carpeta datos/registros | head -n 4   # 8/12: radar de narrativa (en sombra)
             pwsh -File tools/kaiser_trader_resumen.ps1 -Carpeta datos/registros | head -n 12   # 8/12: trader propio (plata de mentira)
             pwsh -File tools/kaiser_salidas_sombra.ps1 -Carpeta datos/registros | head -n 12   # 9/12: salidas en sombra del vivo
+            pwsh -File tools/kaiser_franjas.ps1 datos/registros | head -n 6   # 9/12: la hora como variable (sombra)
           } > resumen.txt
           cat resumen.txt
           curl -s -H "Title: KAISER resumen del dia (plata de mentira)" --data-binary @resumen.txt "https://ntfy.sh/$NTFY_TOPIC" > /dev/null
