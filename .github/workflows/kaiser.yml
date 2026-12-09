@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write   # 8/12: solo para empujar la rama publica «termometro» (numeros agregados para Zeta)
   actions: write
 
 env:
@@ -69,6 +69,15 @@ jobs:
           git -C datos config user.name "kaiser-bot"
           git -C datos config user.email "kaiser-bot@users.noreply.github.com"
 
+      - name: Bajar la rama termometro (publica, para Zeta)
+        if: steps.ventana.outputs.correr == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone -q --depth 1 -b termometro "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" termo || mkdir -p termo/termometro
+          git -C termo config user.name "kaiser-bot" || true
+          git -C termo config user.email "kaiser-bot@users.noreply.github.com" || true
+
       - name: Lista de billeteras (Secret)
         if: steps.ventana.outputs.correr == 'true'
         env:
@@ -86,8 +95,13 @@ jobs:
             date '+%Y-%m-%d %H:%M:%S' > datos/registros/latido.txt   # latido: el vigia mira esto para saber si Kaiser sigue vivo
             pwsh -File tools/kaiser_termometro.ps1 -Carpeta datos/registros > /dev/null 2>&1 || true   # numeros agregados para el bot de BTC (termometro)
             git -C datos add -A registros
-            git -C datos commit -q -m "kaiser $(date '+%Y-%m-%d %H:%M')" || return 0
-            for i in 1 2 3; do git -C datos push -q && return 0; git -C datos pull -q --rebase; done
+            git -C datos commit -q -m "kaiser $(date '+%Y-%m-%d %H:%M')" || true
+            for i in 1 2 3; do git -C datos push -q && break; git -C datos pull -q --rebase; done
+            # termometro por minuto para Zeta (rama publica, solo numeros agregados)
+            if [ -d termo/.git ]; then
+              git -C termo add -A && git -C termo commit -q -m "termometro $(date -u +%Y-%m-%dT%H:%M)Z" && for i in 1 2 3; do git -C termo push -q && break; git -C termo pull -q --rebase; done
+            fi
+            return 0
           }
           guardar
           pwsh -File tools/kaiser_radar.ps1 -Top 100 -MaxMinutos "$MINUTOS" -Carpeta datos/registros -Billeteras "$RUNNER_TEMP/billeteras.csv" > radar.log 2>&1 &
@@ -95,6 +109,7 @@ jobs:
           pwsh -File tools/kaiser_copia.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros > copia.log 2>&1 &
           pwsh -File tools/kaiser_real.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros -MinSolBilletera 1 -MaxPorBilletera 2 > real.log 2>&1 &   # 7/12: como si fuera de verdad (cotizaciones de Jupiter, plata de mentira)
           pwsh -File tools/kaiser_narrativa.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros > narrativa.log 2>&1 &   # 8/12: radar de narrativa (en sombra)
+          pwsh -File tools/kaiser_termometro_min.ps1 -MaxMinutos "$MINUTOS" -Radar datos/registros/kaiser_radar.csv -Salida termo/termometro/termometro_kaiser.csv > termo.log 2>&1 &   # 8/12: termometro por minuto para Zeta
           fin=$(( $(date +%s) + MINUTOS * 60 + 60 ))
           ultimo=$(date +%s)
           while [ "$(date +%s)" -lt "$fin" ] && [ -n "$(jobs -r)" ]; do
