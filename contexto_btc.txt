@@ -1,0 +1,5 @@
+# CONTEXTO para el analista de BTC de Kaiser: noticias grandes en hora de LOS ANGELES.
+# Formato: yyyy-MM-dd HH:mm | evento. Desde 15 min antes hasta 30 min despues, el analista sugiere «esperar».
+# Para agregar: una linea nueva (Zalo o Z la pasan; se sube al repo y entra en la proxima corrida).
+2026-12-09 11:00 | Fed decision de tasas (a confirmar)
+2026-12-09 11:30 | Fed conferencia de prensa (a confirmar)
