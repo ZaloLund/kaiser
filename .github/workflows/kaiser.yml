@@ -111,18 +111,19 @@ jobs:
           pwsh -File tools/kaiser_narrativa.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros > narrativa.log 2>&1 &   # 8/12: radar de narrativa (en sombra)
           pwsh -File tools/kaiser_termometro_min.ps1 -MaxMinutos "$MINUTOS" -Radar datos/registros/kaiser_radar.csv -Salida termo/termometro/termometro_kaiser.csv > termo.log 2>&1 &   # 8/12: termometro por minuto para Zeta
           pwsh -File tools/kaiser_btc_analista.ps1 -MaxMinutos "$MINUTOS" -Salida termo/btc/analista_btc.csv -Json termo/btc/analista_btc.json -Contexto contexto_btc.txt > analista.log 2>&1 &   # 8/12: analista de BTC para Zeta
+          pwsh -File tools/kaiser_trader.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros > trader.log 2>&1 &   # 8/12: trader propio (plata de mentira)
           fin=$(( $(date +%s) + MINUTOS * 60 + 60 ))
           ultimo=$(date +%s)
           while [ "$(date +%s)" -lt "$fin" ] && [ -n "$(jobs -r)" ]; do
             sleep 30
             if [ $(( $(date +%s) - ultimo )) -ge 900 ]; then
               guardar; ultimo=$(date +%s)
-              tail -n 3 radar.log copia.log real.log narrativa.log analista.log
+              tail -n 3 radar.log copia.log real.log narrativa.log analista.log trader.log
             fi
           done
           wait || true
           guardar
-          tail -n 20 radar.log copia.log real.log narrativa.log analista.log
+          tail -n 20 radar.log copia.log real.log narrativa.log analista.log trader.log
 
       - name: Arrancar la siguiente corrida
         if: always() && steps.ventana.outputs.correr == 'true' && github.event.inputs.seguir != 'no'

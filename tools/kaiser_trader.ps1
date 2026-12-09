@@ -1,0 +1,172 @@
+# kaiser_trader.ps1 - KAISER TRADER PROPIO (8/12, OK de Zalo). Plata de MENTIRA: nunca billetera, nunca firma, nunca manda
+# una orden. Kaiser decide SOLO que comprar y cuando vender, con 5 estrategias en paralelo, cada una con su banca de $40:
+#   A momentum   par de 30-120 min, liq >= $10k, sube 5 %+ en 5 min con mas compras que ventas y volumen en aumento
+#   B narrativa  token del radar de narrativa con liq >= $5k, subiendo en 5 min y con mas compras que ventas
+#   C consenso   2+ billeteras de las que seguimos compraron el mismo token en 30 min
+#   D rebote     par de 2 h+, liq >= $20k, cayo 30 %+ en 1 h y vuelve a tener compras (sube en 5 min)
+#   E control    token al AZAR del mismo universo (liq >= $5k), ~1 cada 10 min: para saber si las senales le ganan a la suerte
+# Antes de comprar: RugCheck (sin mint/freeze, sin riesgos «danger», top 10 <= 30 %). Compra $4 con cotizacion REAL de
+# Jupiter al momento de la senal (atraso medido) y vende con cotizaciones reales de venta (TP/SL/tiempo por estrategia).
+# Universo: tokens recientes de DexScreener (perfiles y boosts), los del radar de narrativa y los que compran las billeteras.
+# Registro: trader.csv (una fila por trade cerrado) y trader_estado.json (bancas y abiertas). Resumen: kaiser_trader_resumen.ps1
+param([int]$MaxMinutos = 60, [string]$Carpeta = '', [double]$Banca = 40, [double]$Tope = 4, [int]$MaxCotizMin = 40,
+    [int]$CadaPos = 10, [double]$RedSol = 0.0005)
+$ErrorActionPreference = 'Stop'
+$inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
+$base = Split-Path $PSScriptRoot -Parent
+$reg = if ($Carpeta) { $Carpeta } else { Join-Path $base 'registros' }
+$fOut = Join-Path $reg 'trader.csv'; $fEst = Join-Path $reg 'trader_estado.json'
+$fRadar = Join-Path $reg 'kaiser_radar.csv'; $fNarr = Join-Path $reg 'narrativa_seguimiento.json'
+$WSOL = 'So11111111111111111111111111111111111111112'
+$REGLAS = @{ A = @{ tp = 50; sl = 25; h = 6 }; B = @{ tp = 50; sl = 30; h = 6 }; C = @{ tp = 50; sl = 30; h = 24 }; D = @{ tp = 30; sl = 20; h = 6 }; E = @{ tp = 50; sl = 30; h = 6 } }
+$CAB = 'estrategia,token,simbolo,motivo_entrada,hora_senal,hora_entrada,atraso_s,usd,sol_in,impacto_pct,liq_usd,edad_h,hora_salida,motivo,sol_out,resultado_usd,resultado_pct,sol_usd,banca_libre'
+if (-not (Test-Path $fOut)) { Add-Content $fOut $CAB -Encoding UTF8 }
+$H = @{ 'User-Agent' = 'kaiser-trader' }
+function AhoraS { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0 }
+function Hora([double]$s) { [DateTimeOffset]::FromUnixTimeMilliseconds([int64]($s * 1000)).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss', $inv) }
+function Unix([string]$h) { [DateTimeOffset]::new([datetime]::ParseExact($h, 'yyyy-MM-dd HH:mm:ss', $inv)).ToUnixTimeSeconds() }
+function Limpio($x) { if ($x -is [double] -or $x -is [decimal]) { [Math]::Round([double]$x, 6).ToString($inv) } else { "$x" -replace '[,\r\n]', ' ' } }
+# --- cotizaciones Jupiter con limite ---
+$cotiz = [Collections.Generic.Queue[double]]::new()
+function Cotizar([string]$in, [string]$out, [string]$monto, [int]$bps) {
+    $t = AhoraS; while ($cotiz.Count -and $cotiz.Peek() -lt $t - 60) { [void]$cotiz.Dequeue() }
+    if ($cotiz.Count -ge $MaxCotizMin) { return $null }
+    $cotiz.Enqueue($t)
+    try { $q = Invoke-RestMethod "https://lite-api.jup.ag/swap/v1/quote?inputMint=$in&outputMint=$out&amount=$monto&slippageBps=$bps" -TimeoutSec 8 -Headers $H; if ($q.outAmount) { return $q } } catch {}
+    $null
+}
+$solUsd = 0; $tSol = 0
+function SolUsd { if ((AhoraS) - $script:tSol -gt 60 -or -not $script:solUsd) { try { $script:solUsd = [double](Invoke-RestMethod 'https://api.exchange.coinbase.com/products/SOL-USD/ticker' -Headers $H -TimeoutSec 8).price; $script:tSol = AhoraS } catch {} }; $script:solUsd }
+# --- RugCheck con cache ---
+$rc = @{}
+function Seguro([string]$m) {
+    if ($rc.ContainsKey($m) -and (AhoraS) - $rc[$m].t -lt 1800) { return $rc[$m].ok }
+    $ok = $false
+    try {
+        $r = Invoke-RestMethod "https://api.rugcheck.xyz/v1/tokens/$m/report" -TimeoutSec 15 -Headers $H
+        $pools = @($r.markets | ForEach-Object { $_.pubkey }) + @($r.knownAccounts.PSObject.Properties.Name)
+        $top = (@($r.topHolders | Where-Object { $_.owner -notin $pools -and $_.address -notin $pools } | Select-Object -First 10) | Measure-Object pct -Sum).Sum
+        $ok = (-not $r.mintAuthority) -and (-not $r.freezeAuthority) -and (-not @($r.risks | Where-Object { $_.level -eq 'danger' }).Count) -and ($top -le 30)
+    } catch { $ok = $false }
+    $rc[$m] = @{ t = (AhoraS); ok = $ok }; $ok
+}
+# --- estado ---
+$est = @{ bancas = @{}; abiertas = @(); vistos = @{} }
+foreach ($k in $REGLAS.Keys) { $est.bancas[$k] = $Banca }
+if (Test-Path $fEst) {
+    $j = Get-Content $fEst -Raw | ConvertFrom-Json
+    foreach ($p in $j.bancas.PSObject.Properties) { $est.bancas[$p.Name] = [double]$p.Value }
+    $est.abiertas = @($j.abiertas | ForEach-Object { $_ } | Where-Object { $_ })
+    if ($j.vistos) { foreach ($p in $j.vistos.PSObject.Properties) { $est.vistos[$p.Name] = [double]$p.Value } }
+}
+function Guardar { $est | ConvertTo-Json -Depth 5 | Set-Content $fEst -Encoding UTF8 }
+# --- universo ---
+function Universo {
+    $u = @{}   # mint -> origen
+    foreach ($url in 'https://api.dexscreener.com/token-profiles/latest/v1', 'https://api.dexscreener.com/token-boosts/latest/v1', 'https://api.dexscreener.com/token-boosts/top/v1') {
+        try { foreach ($x in (Invoke-RestMethod $url -Headers $H -TimeoutSec 15 | ForEach-Object { $_ })) { if ($x.chainId -eq 'solana' -and $x.tokenAddress) { $u[$x.tokenAddress] = 'dex' } } } catch {}
+    }
+    if (Test-Path $fNarr) { try { foreach ($p in (Get-Content $fNarr -Raw | ConvertFrom-Json).PSObject.Properties) { $u[$p.Name] = 'narrativa' } } catch {} }
+    $u
+}
+function Consenso {   # mint -> billeteras distintas que compraron en 30 min
+    $r = @{}
+    try { $fs = [IO.FileStream]::new($fRadar, 'Open', 'Read', 'ReadWrite'); $sr = [IO.StreamReader]::new($fs); $l = @($sr.ReadToEnd() -split "`r?`n" | Where-Object { $_ }); $sr.Close() } catch { return $r }
+    if ($l.Count -lt 2) { return $r }
+    $t0 = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 1800; $w = @{}
+    foreach ($x in $l[([Math]::Max(1, $l.Count - 400))..($l.Count - 1)]) {
+        $v = $x -split ','; if ($v.Count -lt 11 -or $v[5] -ne 'COMPRA') { continue }
+        try { if ((Unix $v[1]) -lt $t0) { continue } } catch { continue }
+        if (-not $w[$v[6]]) { $w[$v[6]] = @{} }; $w[$v[6]][$v[4]] = 1
+    }
+    foreach ($k in $w.Keys) { $r[$k] = $w[$k].Count }
+    $r
+}
+function Pares([string[]]$mints) {
+    $r = @{}
+    for ($i = 0; $i -lt $mints.Count; $i += 30) {
+        $lote = $mints[$i..([Math]::Min($i + 29, $mints.Count - 1))] -join ','
+        try { $ps = Invoke-RestMethod "https://api.dexscreener.com/tokens/v1/solana/$lote" -Headers $H -TimeoutSec 15 } catch { continue }
+        foreach ($p in ($ps | ForEach-Object { $_ })) {
+            $m = $p.baseToken.address; if (-not $p.priceUsd -or $p.quoteToken.address -ne $WSOL) { continue }
+            $liq = if ($p.liquidity) { [double]$p.liquidity.usd } else { 0 }
+            if (-not $r.ContainsKey($m) -or $liq -gt $r[$m].liq) {
+                $r[$m] = [pscustomobject]@{ simbolo = $p.baseToken.symbol; liq = $liq
+                    edad_h = $(if ($p.pairCreatedAt) { ((AhoraS) * 1000 - [double]$p.pairCreatedAt) / 3600000 } else { 999 })
+                    m5 = [double]$p.priceChange.m5; h1 = [double]$p.priceChange.h1
+                    b5 = [int]$p.txns.m5.buys; s5 = [int]$p.txns.m5.sells; v5 = [double]$p.volume.m5; vh1 = [double]$p.volume.h1 }
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    $r
+}
+function Abrir([string]$e, [string]$m, $p, [string]$por) {
+    if (@($est.abiertas | Where-Object { $_.estrategia -eq $e -and $_.token -eq $m }).Count) { return }
+    $tSen = AhoraS; $su = SolUsd; if (-not $su) { return }
+    $usd = [Math]::Min($Tope, $est.bancas[$e] - 2 * $RedSol * $su); if ($usd -lt 1) { return }
+    if (-not (Seguro $m)) { return }
+    $lam = [string][int64]($usd / $su * 1e9)
+    $q = Cotizar $WSOL $m $lam 1500; if (-not $q) { return }
+    $tEnt = AhoraS
+    $est.bancas[$e] -= ($usd + $RedSol * $su)
+    $est.abiertas = @($est.abiertas) + [pscustomobject]@{ estrategia = $e; token = $m; simbolo = $p.simbolo; motivo_entrada = $por; t_senal = $tSen; t_in = $tEnt
+        atraso_s = [Math]::Round($tEnt - $tSen, 2); usd = $usd; sol_in = [double]$lam / 1e9; tokens_raw = [string]$q.outAmount
+        impacto_pct = [Math]::Round(100 * [double]$q.priceImpactPct, 3); liq = $p.liq; edad_h = [Math]::Round($p.edad_h, 2); t_check = 0 }
+    "{0}  [{1}] COMPRA {2,-10} {3:0.00} $  ({4})  atraso {5} s" -f (Get-Date).ToString('h:mm:ss tt', $inv), $e, $p.simbolo, $usd, $por, [Math]::Round($tEnt - $tSen, 2)
+}
+function Cerrar($x, [string]$motivo, $q) {
+    if (-not $q) { $q = Cotizar $x.token $WSOL $x.tokens_raw 3000 }
+    $su = SolUsd
+    $solOut = if ($q) { [double]$q.outAmount / 1e9 - $RedSol } else { 0 }   # sin cotizacion = no se pudo vender (rug): vale 0
+    if (-not $q -and $motivo -ne 'tiempo') { return $false }
+    $resUsd = ($solOut - [double]$x.sol_in - $RedSol) * $su
+    $est.bancas[$x.estrategia] += $solOut * $su
+    $fila = @($x.estrategia, $x.token, $x.simbolo, $x.motivo_entrada, (Hora $x.t_senal), (Hora $x.t_in), $x.atraso_s, $x.usd, $x.sol_in, $x.impacto_pct, $x.liq, $x.edad_h,
+        (Hora (AhoraS)), $motivo, $solOut, $resUsd, (100 * (($solOut - $RedSol) / [double]$x.sol_in - 1)), $su, $est.bancas[$x.estrategia]) | ForEach-Object { Limpio $_ }
+    for ($i = 0; $i -lt 5; $i++) { try { Add-Content $fOut ($fila -join ',') -Encoding UTF8; break } catch { Start-Sleep -Milliseconds 200 } }
+    "{0}  [{1}] CIERRA {2,-10} {3,-11} {4,6:+0.00;-0.00} $  banca {5:0.00} $" -f (Get-Date).ToString('h:mm:ss tt', $inv), $x.estrategia, $x.simbolo, $motivo, $resUsd, $est.bancas[$x.estrategia]
+    $true
+}
+"KAISER TRADER (plata de MENTIRA, solo cotizaciones): bancas " + (($est.bancas.GetEnumerator() | Sort-Object Name | ForEach-Object { "{0} `${1:0.00}" -f $_.Name, $_.Value }) -join ' | ') + " | $(@($est.abiertas).Count) abiertas"
+$fin = (Get-Date).AddMinutes($MaxMinutos); $tUni = 0; $tE = 0; $iPos = 0; $rnd = [Random]::new()
+while ((Get-Date) -lt $fin) {
+    $t0 = Get-Date
+    # 1) Cada minuto: universo, senales y entradas
+    if ((AhoraS) - $tUni -ge 60) {
+        $tUni = AhoraS
+        $u = Universo; $cons = Consenso
+        foreach ($k in $cons.Keys) { if ($cons[$k] -ge 2) { $u[$k] = 'consenso' } }
+        $pares = if ($u.Count) { Pares @($u.Keys) } else { @{} }
+        foreach ($m in $pares.Keys) {
+            $p = $pares[$m]
+            if ($p.edad_h -ge 0.5 -and $p.edad_h -le 2 -and $p.liq -ge 10000 -and $p.m5 -ge 5 -and $p.b5 -gt 1.2 * $p.s5 -and $p.v5 -ge 1.5 * $p.vh1 / 12) { Abrir 'A' $m $p ("m5 +{0}% compras {1}/{2}" -f $p.m5, $p.b5, $p.s5) }
+            if ($u[$m] -eq 'narrativa' -and $p.liq -ge 5000 -and $p.m5 -gt 0 -and $p.b5 -gt $p.s5) { Abrir 'B' $m $p ("narrativa m5 +{0}%" -f $p.m5) }
+            if ($cons[$m] -ge 2) { Abrir 'C' $m $p ("{0} billeteras en 30 min" -f $cons[$m]) }
+            if ($p.edad_h -ge 2 -and $p.liq -ge 20000 -and $p.h1 -le -30 -and $p.m5 -gt 0 -and $p.b5 -gt $p.s5) { Abrir 'D' $m $p ("h1 {0}% y rebota m5 +{1}%" -f $p.h1, $p.m5) }
+        }
+        if ((AhoraS) - $tE -ge 600) {
+            $cand = @($pares.Keys | Where-Object { $pares[$_].liq -ge 5000 })
+            if ($cand.Count) { $tE = AhoraS; $m = $cand[$rnd.Next($cand.Count)]; Abrir 'E' $m $pares[$m] 'azar' }
+        }
+        Guardar
+    }
+    # 2) Salidas: una posicion por vuelta, cada una ~cada $CadaPos s
+    $ab = @($est.abiertas)
+    if ($ab.Count) {
+        $iPos = ($iPos + 1) % $ab.Count; $x = $ab[$iPos]; $ahora = AhoraS
+        if ($ahora - [double]$x.t_check -ge $CadaPos) {
+            $x.t_check = $ahora; $R = $REGLAS[$x.estrategia]; $motivo = $null; $q = $null
+            if ($ahora - [double]$x.t_in -ge $R.h * 3600) { $motivo = 'tiempo' }
+            else {
+                $q = Cotizar $x.token $WSOL $x.tokens_raw 3000
+                if ($q) { $pct = 100 * (([double]$q.outAmount / 1e9 - 2 * $RedSol) / [double]$x.sol_in - 1)
+                    if ($pct -le -$R.sl) { $motivo = 'stop_loss' } elseif ($pct -ge $R.tp) { $motivo = 'take_profit' } }
+            }
+            if ($motivo -and (Cerrar $x $motivo $q)) { $est.abiertas = @($est.abiertas | Where-Object { -not ($_.estrategia -eq $x.estrategia -and $_.token -eq $x.token) }); Guardar }
+        }
+    }
+    $resto = 1000 - ((Get-Date) - $t0).TotalMilliseconds; if ($resto -gt 0) { Start-Sleep -Milliseconds ([int]$resto) }
+}
+Guardar
+"Fin. Bancas: " + (($est.bancas.GetEnumerator() | Sort-Object Name | ForEach-Object { "{0} `${1:0.00}" -f $_.Name, $_.Value }) -join ' | ') + " | $(@($est.abiertas).Count) abiertas"
