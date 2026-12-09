@@ -17,9 +17,17 @@ $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
 $base = Split-Path $PSScriptRoot -Parent
 $reg = if ($Carpeta) { $Carpeta } else { Join-Path $base 'registros' }
-$fRadar = Join-Path $reg 'kaiser_radar.csv'; $fOut = Join-Path $reg 'kaiser_real.csv'; $fEstado = Join-Path $reg 'kaiser_real_estado.json'
+$fRadar = Join-Path $reg 'kaiser_radar.csv'; $fOut = Join-Path $reg 'kaiser_real.csv'; $fEstado = Join-Path $reg 'kaiser_real_estado.json'; $fTray = Join-Path $reg 'kaiser_real_trayecto.csv'
+# 9/12: TRAYECTO en sombra: cada cotizacion de venta de una abierta (id, segundos desde la entrada, %). Sirve para medir offline
+# otras salidas (stop corto, take parcial, por tiempo, cuando la billetera vende) sin tocar la salida real.
+if (-not (Test-Path $fTray)) { Add-Content $fTray 'id,seg,pct' -Encoding Ascii }
+function Tray([string]$id, [double]$seg, [double]$pct) { for ($i = 0; $i -lt 3; $i++) { try { Add-Content $fTray ('{0},{1},{2}' -f $id, [Math]::Round($seg, 1), [Math]::Round($pct, 2)) -Encoding Ascii; return } catch { Start-Sleep -Milliseconds 100 } } }
+# 9/12: contexto del token al entrar (en sombra): cuanto subio en 5 min / 1 h, liquidez y edad (DexScreener, 1 pedido)
+function Contexto([string]$m) { try { $ps = @(Invoke-RestMethod "https://api.dexscreener.com/tokens/v1/solana/$m" -TimeoutSec 4 -Headers @{ 'User-Agent' = 'kaiser' } | ForEach-Object { $_ })
+    $p = $ps | Sort-Object { [double]$_.liquidity.usd } -Descending | Select-Object -First 1; if (-not $p) { return $null }
+    @{ m5 = [double]$p.priceChange.m5; h1 = [double]$p.priceChange.h1; liq = [Math]::Round([double]$p.liquidity.usd); edad = $(if ($p.pairCreatedAt) { [Math]::Round(((AhoraS) * 1000 - [double]$p.pairCreatedAt) / 3600000, 2) } else { '' }) } } catch { $null } }
 $WSOL = 'So11111111111111111111111111111111111111112'
-$CAB = 'id,nombre,billetera,token,hora_compra_billetera,hora_radar,hora_vista,hora_entrada,atraso_radar_s,atraso_entrada_s,usd,sol_in,impacto_pct,estado,hora_salida,motivo,atraso_salida_s,sol_out,resultado_usd,resultado_pct,sol_usd,banca_libre,btc_15m_pct,btc_1h_pct'
+$CAB = 'id,nombre,billetera,token,hora_compra_billetera,hora_radar,hora_vista,hora_entrada,atraso_radar_s,atraso_entrada_s,usd,sol_in,impacto_pct,estado,hora_salida,motivo,atraso_salida_s,sol_out,resultado_usd,resultado_pct,sol_usd,banca_libre,btc_15m_pct,btc_1h_pct,sol_billetera,tok_m5_pct,tok_h1_pct,tok_liq_usd,tok_edad_h'
 if (-not (Test-Path $fOut)) { Add-Content $fOut $CAB -Encoding UTF8 }
 else { $lin = [IO.File]::ReadAllLines($fOut); if ($lin.Count -and $lin[0].Trim([char]0xFEFF) -ne $CAB) { $lin[0] = $CAB; [IO.File]::WriteAllLines($fOut, $lin, [Text.UTF8Encoding]::new($false)) } }
 function Unix([string]$h) { [DateTimeOffset]::new([datetime]::ParseExact($h, 'yyyy-MM-dd HH:mm:ss', $inv)).ToUnixTimeSeconds() }
@@ -75,7 +83,8 @@ function Cerrar($p, [string]$motivo, [double]$tAviso, $qAviso) {
         hora_radar = $p.hora_radar; hora_vista = $p.hora_vista; hora_entrada = $p.hora_entrada; atraso_radar_s = $p.atraso_radar_s; atraso_entrada_s = $p.atraso_entrada_s
         usd = $p.usd; sol_in = $p.sol_in; impacto_pct = $p.impacto_pct; estado = 'cerrada'; hora_salida = (Hora $tFin); motivo = $motivo
         atraso_salida_s = [Math]::Round($tFin - $tAviso, 2); sol_out = $solOut; resultado_usd = $resUsd
-        resultado_pct = 100 * (($solOut - $RedSol) / $p.sol_in - 1); sol_usd = $su; banca_libre = $est.libre; btc_15m_pct = $p.btc_15m_pct; btc_1h_pct = $p.btc_1h_pct }
+        resultado_pct = 100 * (($solOut - $RedSol) / $p.sol_in - 1); sol_usd = $su; banca_libre = $est.libre; btc_15m_pct = $p.btc_15m_pct; btc_1h_pct = $p.btc_1h_pct
+        sol_billetera = $p.sol_billetera; tok_m5_pct = $p.tok_m5_pct; tok_h1_pct = $p.tok_h1_pct; tok_liq_usd = $p.tok_liq_usd; tok_edad_h = $p.tok_edad_h }
     "{0}  CIERRA {1,-12} {2,-11} {3,7:+0.0;-0.0}%  {4,6:+0.00;-0.00} $   banca libre {5:0.00} $" -f (Get-Date).ToString('h:mm:ss tt', $inv), $p.nombre, $motivo, (100 * (($solOut - $RedSol) / $p.sol_in - 1)), $resUsd, $est.libre
     $true
 }
@@ -125,7 +134,11 @@ while ((Get-Date) -lt $finT) {
             $p = [pscustomobject]@{ id = $id; nombre = $r.nombre; billetera = $r.billetera; token = $r.token; hora_compra_billetera = $r.hora_tx
                 hora_radar = $r.hora_vista; hora_vista = $base1.hora_vista; hora_entrada = $base1.hora_entrada; t_in = $tEnt
                 atraso_radar_s = $base1.atraso_radar_s; atraso_entrada_s = $base1.atraso_entrada_s; usd = $usd; sol_in = $solIn
-                tokens_raw = [string]$q2.outAmount; impacto_pct = $base1.impacto_pct; t_check = 0; btc_15m_pct = $base1.btc_15m_pct; btc_1h_pct = $base1.btc_1h_pct }
+                tokens_raw = [string]$q2.outAmount; impacto_pct = $base1.impacto_pct; t_check = 0; btc_15m_pct = $base1.btc_15m_pct; btc_1h_pct = $base1.btc_1h_pct
+                sol_billetera = $r.sol; tok_m5_pct = ''; tok_h1_pct = ''; tok_liq_usd = ''; tok_edad_h = '' }
+            $cx = Contexto $r.token   # despues de entrar: no suma atraso a la entrada
+            if ($cx) { $p.tok_m5_pct = $cx.m5; $p.tok_h1_pct = $cx.h1; $p.tok_liq_usd = $cx.liq; $p.tok_edad_h = $cx.edad }
+            Tray $id 0 0
             $est.abiertas = @($est.abiertas) + $p
             "{0}  COMPRA {1,-12} {2:0.00} $ de {3}...  atraso {4} s (radar {5} s)  impacto {6}%" -f (Get-Date).ToString('h:mm:ss tt', $inv), $r.nombre, $usd, $r.token.Substring(0, 6), $base1.atraso_entrada_s, $base1.atraso_radar_s, $base1.impacto_pct
         }
@@ -135,13 +148,13 @@ while ((Get-Date) -lt $finT) {
     if ($abiertas.Count) {
         $iPos = ($iPos + 1) % $abiertas.Count; $p = $abiertas[$iPos]
         $ahora = AhoraS
-        if ($ahora - [double]$p.t_check -ge $CadaPos) {
+        if ($ahora - [double]$p.t_check -ge $CadaPos -and $cotiz.Count -lt $MaxCotizMin - 8) {   # deja 8 cotizaciones por minuto para entrar
             $p.t_check = $ahora
             $motivo = $null; $q = $null
             if ($ahora - [double]$p.t_in -ge $MaxHoras * 3600) { $motivo = 'tiempo' }
             else {
                 $q = Cotizar $p.token $WSOL $p.tokens_raw 3000
-                if ($q) { $pct = 100 * (([double]$q.outAmount / 1e9 - 2 * $RedSol) / [double]$p.sol_in - 1)
+                if ($q) { $pct = 100 * (([double]$q.outAmount / 1e9 - 2 * $RedSol) / [double]$p.sol_in - 1); Tray $p.id ($ahora - [double]$p.t_in) $pct
                     if ($pct -le -$StopLoss) { $motivo = 'stop_loss' } elseif ($pct -ge $TakeProfit) { $motivo = 'take_profit' } }
             }
             if ($motivo -and (Cerrar $p $motivo $ahora $q)) { $est.abiertas = @($est.abiertas | Where-Object { $_.id -ne $p.id }) }

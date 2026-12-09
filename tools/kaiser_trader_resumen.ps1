@@ -23,8 +23,21 @@ $filas = foreach ($e in 'A', 'B', 'C', 'D', 'E') {
     "  {0} {1,-12} {2,3} trades ({3} abiertas) ganaron {4} perdieron {5} | neto {6:+0.00;-0.00} $ | prom {7:+0.00;-0.00} +-{8:0.00} | peor caida {9:0.00} $ | ruina {10:0}%" -f $e, $nombres[$e], $n, [int]$ab[$e], @($xs | Where-Object { $_ -gt 0 }).Count, @($xs | Where-Object { $_ -le 0 }).Count, $sum, $m, (2 * $sd / [Math]::Sqrt($n)), $caida, (100 * $ruin / $Caminos)
 }
 $filas
-$ok = foreach ($e in 'A', 'B', 'C', 'D') {
-    $xs = @($c | Where-Object estrategia -eq $e | ForEach-Object { [double]::Parse($_.resultado_usd, $inv) })
-    if ($xs.Count -ge 50 -and ($xs | Measure-Object -Sum).Sum -gt 0 -and ($null -eq $netoE -or ($xs | Measure-Object -Average).Average -gt $netoE)) { $e }
+# 9/12: GATE ANTI-SOBREAJUSTE. Para creerle a una estrategia tiene que pasar las 4:
+#  1) 50+ trades  2) FUERA DE MUESTRA: la 2.a mitad (en orden de tiempo) tambien gana, no solo la 1.a
+#  3) le gana al control al azar por trade (los resultados ya traen costos: impacto, comisiones y red)
+#  4) ESTABLE: partida en 4 bloques de tiempo, gana en 3 o mas
+$ok = @(); $gate = foreach ($e in 'A', 'B', 'C', 'D') {
+    $xs = @($c | Where-Object estrategia -eq $e | Sort-Object hora_entrada | ForEach-Object { [double]::Parse($_.resultado_usd, $inv) })
+    if ($xs.Count -lt 10) { continue }
+    $n = $xs.Count; $h = [int][Math]::Floor($n / 2)
+    $fuera = ($xs[$h..($n - 1)] | Measure-Object -Sum).Sum; $dentro = ($xs[0..($h - 1)] | Measure-Object -Sum).Sum
+    $bloq = 0; for ($b = 0; $b -lt 4; $b++) { $i0 = [int][Math]::Floor($b * $n / 4); $i1 = [int][Math]::Floor(($b + 1) * $n / 4) - 1; if ($i1 -ge $i0 -and ($xs[$i0..$i1] | Measure-Object -Sum).Sum -gt 0) { $bloq++ } }
+    $m = ($xs | Measure-Object -Average).Average
+    $c1 = $n -ge 50; $c2 = $dentro -gt 0 -and $fuera -gt 0; $c3 = ($null -eq $netoE -or $m -gt $netoE) -and $m -gt 0; $c4 = $bloq -ge 3
+    if ($c1 -and $c2 -and $c3 -and $c4) { $ok += $e }
+    $si = { param($v) if ($v) { 'si' } else { 'no' } }
+    "    {0}: 50+ {1} | fuera de muestra {2} ({3:+0.00;-0.00} / {4:+0.00;-0.00} $) | le gana al azar {5} | bloques ganadores {6}/4" -f $e, (& $si $c1), (& $si $c2), $dentro, $fuera, (& $si $c3), $bloq
 }
-"  veredicto: " + $(if ($ok) { "PASAN " + ($ok -join ', ') + " (50+ trades, neto positivo y mejor que el azar)" } else { 'ninguna todavia (hace falta 50+ trades, neto positivo y ganarle al azar)' })
+"  veredicto: " + $(if ($ok.Count) { "PASAN " + ($ok -join ', ') + " el gate anti-sobreajuste" } else { 'ninguna todavia (gate: 50+ trades, gana fuera de muestra, le gana al azar y estable en 3 de 4 bloques)' })
+$gate

@@ -107,7 +107,7 @@ jobs:
           pwsh -File tools/kaiser_radar.ps1 -Top 100 -MaxMinutos "$MINUTOS" -Carpeta datos/registros -Billeteras "$RUNNER_TEMP/billeteras.csv" > radar.log 2>&1 &
           sleep 5
           pwsh -File tools/kaiser_copia.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros > copia.log 2>&1 &
-          pwsh -File tools/kaiser_real.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros -MinSolBilletera 1 -MaxPorBilletera 2 > real.log 2>&1 &   # 7/12: como si fuera de verdad (cotizaciones de Jupiter, plata de mentira)
+          pwsh -File tools/kaiser_real.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros -MinSolBilletera 1 -MaxPorBilletera 2 -CadaPos 2 > real.log 2>&1 &   # 7/12: como si fuera de verdad (cotizaciones de Jupiter, plata de mentira)
           pwsh -File tools/kaiser_narrativa.ps1 -MaxMinutos "$MINUTOS" -Carpeta datos/registros > narrativa.log 2>&1 &   # 8/12: radar de narrativa (en sombra)
           pwsh -File tools/kaiser_termometro_min.ps1 -MaxMinutos "$MINUTOS" -Radar datos/registros/kaiser_radar.csv -Salida termo/termometro/termometro_kaiser.csv > termo.log 2>&1 &   # 8/12: termometro por minuto para Zeta
           pwsh -File tools/kaiser_btc_analista.ps1 -MaxMinutos "$MINUTOS" -Salida termo/btc/analista_btc.csv -Json termo/btc/analista_btc.json -Contexto contexto_btc.txt > analista.log 2>&1 &   # 8/12: analista de BTC para Zeta

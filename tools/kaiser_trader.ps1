@@ -61,6 +61,25 @@ if (Test-Path $fEst) {
 }
 # 9/12: la banca se rehace con el libro (trader.csv + abiertas). Antes se perdian posiciones entre corridas y la banca quedaba corrida.
 $libro = @(Import-Csv $fOut)
+# 9/12: FRENOS por estrategia (no el control E): 3 perdidas seguidas = pausa 6 h; tope por dia (hora LA): 12 compras o -$8 de perdida
+function DiaLA([double]$s) { [TimeZoneInfo]::ConvertTime([DateTimeOffset]::FromUnixTimeMilliseconds([int64]($s * 1000)), [TimeZoneInfo]::FindSystemTimeZoneById($(if ($IsLinux) { 'America/Los_Angeles' } else { 'Pacific Standard Time' }))).ToString('yyyy-MM-dd') }
+function SegLocal([string]$h) { [DateTimeOffset]::new([datetime]::ParseExact($h, 'yyyy-MM-dd HH:mm:ss', $inv)).ToUnixTimeMilliseconds() / 1000.0 }
+$cierres = @{}; foreach ($k in @($REGLAS.Keys)) { $cierres[$k] = [Collections.ArrayList]::new() }
+foreach ($x in $libro) { if ($cierres.ContainsKey($x.estrategia)) { [void]$cierres[$x.estrategia].Add(@{ t = (SegLocal $x.hora_salida); r = [double]::Parse($x.resultado_usd, $inv); dia = (DiaLA (SegLocal $x.hora_salida)); diaIn = (DiaLA (SegLocal $x.hora_entrada)) }) } }
+$frenoAviso = @{}
+function Frenado([string]$e) {
+    if ($e -eq 'E') { return $false }
+    $c = @($cierres[$e]); $ahora = AhoraS
+    if ($c.Count -ge 3 -and @($c[-3..-1] | Where-Object { $_.r -lt 0 }).Count -eq 3 -and $ahora - $c[-1].t -lt 6 * 3600) { $why = '3 perdidas seguidas (pausa 6 h)' }
+    else {
+        $hoy = DiaLA $ahora
+        $nHoy = @($c | Where-Object { $_.diaIn -eq $hoy }).Count + @($est.abiertas | Where-Object { $_.estrategia -eq $e -and (DiaLA ([double]$_.t_in)) -eq $hoy }).Count
+        $pHoy = ($c | Where-Object { $_.dia -eq $hoy } | ForEach-Object { $_.r } | Measure-Object -Sum).Sum
+        if ($nHoy -ge 12) { $why = 'tope de 12 compras hoy' } elseif ($pHoy -le -8) { $why = 'tope de perdida del dia (-$8)' } else { return $false }
+    }
+    if ($frenoAviso[$e] -ne $why) { $frenoAviso[$e] = $why; "{0}  [{1}] FRENADA: {2}" -f (Get-Date).ToString('h:mm:ss tt', $inv), $e, $why | Out-Host }
+    $true
+}
 foreach ($k in @($REGLAS.Keys)) {
     $cer = ($libro | Where-Object estrategia -eq $k | ForEach-Object { [double]::Parse($_.resultado_usd, $inv) } | Measure-Object -Sum).Sum
     $abi = (@($est.abiertas | Where-Object estrategia -eq $k) | ForEach-Object { [double]$_.usd + 0.05 } | Measure-Object -Sum).Sum
@@ -115,6 +134,7 @@ function Abrir([string]$e, [string]$m, $p, [string]$por) {
     if ($est.vistos.ContainsKey("$e|$m") -and (AhoraS) - $est.vistos["$e|$m"] -lt 6 * 3600) { return }   # 9/12: no volver a entrar al mismo token en 6 h
     $tSen = AhoraS; $su = SolUsd; if (-not $su) { return }
     $usd = if ($e -eq 'E') { $Tope } else { [Math]::Min($Tope, $est.bancas[$e] - 2 * $RedSol * $su) }; if ($usd -lt 1) { return }   # E (control) mide siempre con $4, aunque su banca no alcance
+    if (Frenado $e) { return }
     if (-not (Seguro $m)) { return }
     $lam = [string][int64]($usd / $su * 1e9)
     $q = Cotizar $WSOL $m $lam 1500; if (-not $q) { return }
@@ -137,6 +157,7 @@ function Cerrar($x, [string]$motivo, $q) {
     $fila = @($x.estrategia, $x.token, $x.simbolo, $x.motivo_entrada, (Hora $x.t_senal), (Hora $x.t_in), $x.atraso_s, $x.usd, $x.sol_in, $x.impacto_pct, $x.liq, $x.edad_h,
         (Hora (AhoraS)), $motivo, $solOut, $resUsd, (100 * (($solOut - $RedSol) / [double]$x.sol_in - 1)), $su, $est.bancas[$x.estrategia]) | ForEach-Object { Limpio $_ }
     for ($i = 0; $i -lt 5; $i++) { try { Add-Content $fOut ($fila -join ',') -Encoding UTF8; break } catch { Start-Sleep -Milliseconds 200 } }
+    $tf = AhoraS; [void]$cierres[$x.estrategia].Add(@{ t = $tf; r = $resUsd; dia = (DiaLA $tf); diaIn = (DiaLA ([double]$x.t_in)) })
     "{0}  [{1}] CIERRA {2,-10} {3,-11} {4,6:+0.00;-0.00} $  banca {5:0.00} $" -f (Get-Date).ToString('h:mm:ss tt', $inv), $x.estrategia, $x.simbolo, $motivo, $resUsd, $est.bancas[$x.estrategia]
     $true
 }
