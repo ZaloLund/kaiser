@@ -15,7 +15,7 @@ $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::Curren
 $base = Split-Path $PSScriptRoot -Parent
 $WSOL = 'So11111111111111111111111111111111111111112'
 # -Helius: usa el RPC normal de Helius (1 credito por pedido, gratis; el publico corta con 429). La clave NUNCA se imprime.
-if ($Helius) { $c = "$env:HELIUS_API_KEY".Trim(); $fk = Join-Path $env:USERPROFILE '.kaiser\helius_key.txt'; if (-not $c -and (Test-Path $fk)) { $c = (Get-Content $fk -Raw).Trim() }
+if ($Helius) { $c = "$env:HELIUS_API_KEY".Trim(); $fk = Join-Path "$(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME })" '.kaiser\helius_key.txt'; if (-not $c -and (Test-Path $fk)) { $c = (Get-Content $fk -Raw).Trim() }
     if (-not $c) { throw 'falta la clave de Helius' }; $Rpc = 'https://mainnet.helius-rpc.com/?api-key=' + $c; Remove-Variable c }
 $pedidos = 0
 $ESTABLES = @('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB')
