@@ -7,6 +7,9 @@
 #   F graduado   (9/12) token de pump.fun que se GRADUO a PumpSwap hace <= 30 min (ya tiene liquidez real), con compras >= ventas
 #   G sobrevive  (9/12) token de 1-7 dias que sigue vivo: liq >= $30k, vol 24 h >= $100k, sube en 6 h, 1 h y 5 min, mas compras que ventas en 1 h
 #   H billetera  (9/12) una billetera de la lista compro 3+ SOL en los ultimos 3 min Y el token esta en ARRANQUE (+3 a +15 % en 5 min)
+#   I spring     (9/12, idea de los TikToks) token de 1-7 dias que arma un RANGO, rompe el piso y vuelve a entrar rapido (spring
+#                de Wyckoff, velas de 5 min de GeckoTerminal). Stop propio bajo la mecha que rompio.
+#   J rebote+zona (9/12) la senal de D, pero solo si en la zona aparecen compradores: mecha larga abajo o velas rojas que se achican
 #   E control    token al AZAR del mismo universo (liq >= $5k), ~1 cada 30 min, siempre $4 aunque no tenga banca: para saber si las senales le ganan a la suerte
 # Antes de comprar: RugCheck (sin mint/freeze, sin riesgos «danger», top 10 <= 30 %). Compra $4 con cotizacion REAL de
 # Jupiter al momento de la senal (atraso medido) y vende con cotizaciones reales de venta (TP/SL/tiempo por estrategia).
@@ -22,7 +25,8 @@ $fOut = Join-Path $reg 'trader.csv'; $fEst = Join-Path $reg 'trader_estado.json'
 $fRadar = Join-Path $reg 'kaiser_radar.csv'; $fNarr = Join-Path $reg 'narrativa_seguimiento.json'
 $WSOL = 'So11111111111111111111111111111111111111112'
 $REGLAS = @{ A = @{ tp = 50; sl = 30; h = 6; tr = 0 }; B = @{ tp = 50; sl = 30; h = 6; tr = 0 }; C = @{ tp = 50; sl = 30; h = 24; tr = 0 }; D = @{ tp = 30; sl = 20; h = 6; tr = 0 }; E = @{ tp = 50; sl = 30; h = 6; tr = 0 }
-    F = @{ tp = 50; sl = 25; h = 2; tr = 15 }; G = @{ tp = 40; sl = 20; h = 24; tr = 15 }; H = @{ tp = 50; sl = 30; h = 6; tr = 15 } }
+    F = @{ tp = 50; sl = 25; h = 2; tr = 15 }; G = @{ tp = 40; sl = 20; h = 24; tr = 15 }; H = @{ tp = 50; sl = 30; h = 6; tr = 15 }
+    I = @{ tp = 40; sl = 20; h = 12; tr = 15 }; J = @{ tp = 30; sl = 20; h = 6; tr = 0 } }
 # tr = TRAILING (9/12): cuando ya gano +20 %, vende si cae tr puntos desde el pico (0 = apagado).
 # 9/12: MOTOR QUE APRENDE SOLO (kaiser_trader_evolucion.ps1, 1 vez por semana): retira las que pierden contra el azar y crea
 # variantes de la mejor (otro tp/sl/h/tr). Las variantes (ej. «G1») entran con la misma senal que su base y tienen su banca.
@@ -78,7 +82,7 @@ if (Test-Path $fEst) {
     $j = Get-Content $fEst -Raw | ConvertFrom-Json
     foreach ($p in $j.bancas.PSObject.Properties) { $est.bancas[$p.Name] = [double]$p.Value }
     $est.abiertas = @($j.abiertas | ForEach-Object { $_ } | Where-Object { $_ })
-    foreach ($x in $est.abiertas) { foreach ($kv in @{ id = "{0}-{1}" -f $x.estrategia, [int64][double]$x.t_in; pico = 0.0; t_tray = 0; p_tray = -999 }.GetEnumerator()) { if (-not $x.PSObject.Properties[$kv.Key]) { $x | Add-Member -NotePropertyName $kv.Key -NotePropertyValue $kv.Value } } }
+    foreach ($x in $est.abiertas) { foreach ($kv in @{ id = "{0}-{1}" -f $x.estrategia, [int64][double]$x.t_in; pico = 0.0; t_tray = 0; p_tray = -999; sl_pos = 0 }.GetEnumerator()) { if (-not $x.PSObject.Properties[$kv.Key]) { $x | Add-Member -NotePropertyName $kv.Key -NotePropertyValue $kv.Value } } }
     if ($j.vistos) { foreach ($p in $j.vistos.PSObject.Properties) { $est.vistos[$p.Name] = [double]$p.Value } }
 }
 # 9/12: la banca se rehace con el libro (trader.csv + abiertas). Antes se perdian posiciones entre corridas y la banca quedaba corrida.
@@ -148,7 +152,7 @@ function Pares([string[]]$mints) {
             $m = $p.baseToken.address; if (-not $p.priceUsd -or $p.quoteToken.address -ne $WSOL) { continue }
             $liq = if ($p.liquidity) { [double]$p.liquidity.usd } else { 0 }
             if (-not $r.ContainsKey($m) -or $liq -gt $r[$m].liq) {
-                $r[$m] = [pscustomobject]@{ simbolo = $p.baseToken.symbol; liq = $liq; dex = $p.dexId; h6 = [double]$p.priceChange.h6; vh24 = [double]$p.volume.h24
+                $r[$m] = [pscustomobject]@{ simbolo = $p.baseToken.symbol; liq = $liq; dex = $p.dexId; pool = $p.pairAddress; h6 = [double]$p.priceChange.h6; vh24 = [double]$p.volume.h24
                     bh1 = [int]$p.txns.h1.buys; sh1 = [int]$p.txns.h1.sells
                     edad_h = $(if ($p.pairCreatedAt) { ((AhoraS) * 1000 - [double]$p.pairCreatedAt) / 3600000 } else { 999 })
                     m5 = [double]$p.priceChange.m5; h1 = [double]$p.priceChange.h1
@@ -159,7 +163,36 @@ function Pares([string[]]$mints) {
     }
     $r
 }
+# --- 9/12: FILTRO DE NOTICIAS: no abrir (salvo el control E) de 30 min antes a 30 min despues de un evento de contexto_btc.txt ---
+$fCtx = Join-Path $base 'contexto_btc.txt'
+function Noticia { if (-not (Test-Path $fCtx)) { return '' }
+    $tl = [TimeZoneInfo]::ConvertTime((Get-Date), [TimeZoneInfo]::FindSystemTimeZoneById($(if ($IsLinux) { 'America/Los_Angeles' } else { 'Pacific Standard Time' })))
+    foreach ($l in (Get-Content $fCtx -Encoding UTF8)) { if ($l -match '^\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s*\|\s*(.+)$') {
+        $dm = ($tl - [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm', $inv)).TotalMinutes; if ($dm -ge -30 -and $dm -le 30) { return $Matches[2].Trim() } } }
+    '' }
+# --- 9/12: VELAS de 5 min (GeckoTerminal, publico, sin clave), con cache de 10 min y tope de 20 pedidos por minuto ---
+$velasC = @{}; $velasQ = [Collections.Generic.Queue[double]]::new()
+function Velas([string]$pool) {   # devuelve velas viejas -> nuevas: @{ o; h; l; c }
+    if ($velasC.ContainsKey($pool) -and (AhoraS) - $velasC[$pool].t -lt 600) { return $velasC[$pool].v }
+    $t = AhoraS; while ($velasQ.Count -and $velasQ.Peek() -lt $t - 60) { [void]$velasQ.Dequeue() }; if ($velasQ.Count -ge 20) { return $null }; $velasQ.Enqueue($t)
+    $v = $null; try { $r = Invoke-RestMethod "https://api.geckoterminal.com/api/v2/networks/solana/pools/$pool/ohlcv/minute?aggregate=5&limit=48" -Headers $H -TimeoutSec 10
+        $v = @($r.data.attributes.ohlcv_list | Sort-Object { $_[0] } | ForEach-Object { @{ o = [double]$_[1]; h = [double]$_[2]; l = [double]$_[3]; c = [double]$_[4] } }) } catch {}
+    $velasC[$pool] = @{ t = $t; v = $v }; $v }
+function Spring($v) {   # rango de las velas -48..-7; en las ultimas 6 una mecha rompe el piso 2 %+ y la ultima vela cierra verde DENTRO del rango
+    if (-not $v -or $v.Count -lt 30) { return $null }
+    $rg = $v[0..($v.Count - 7)]; $piso = ($rg | ForEach-Object { $_.l } | Measure-Object -Minimum).Minimum; $techo = ($rg | ForEach-Object { $_.h } | Measure-Object -Maximum).Maximum
+    if ($piso -le 0 -or ($techo - $piso) / $piso -gt 0.6) { return $null }
+    $ult = $v[($v.Count - 6)..($v.Count - 1)]; $mecha = ($ult | ForEach-Object { $_.l } | Measure-Object -Minimum).Minimum; $z = $v[-1]
+    if ($mecha -lt 0.98 * $piso -and $z.c -gt $piso -and $z.c -gt $z.o -and $z.c -lt $techo) { return @{ piso = $piso; mecha = $mecha; sl = [Math]::Min(35, [Math]::Max(8, 100 * ($z.c - $mecha) / $z.c + 3)) } }
+    $null }
+function ZonaCompradores($v) {   # mecha de abajo >= 2x el cuerpo en la ultima vela, o 3 velas rojas que se achican
+    if (-not $v -or $v.Count -lt 3) { return $false }; $a = $v[-3]; $b = $v[-2]; $z = $v[-1]
+    $cuerpo = [Math]::Abs($z.c - $z.o); $mAbajo = [Math]::Min($z.o, $z.c) - $z.l
+    if ($mAbajo -ge 2 * $cuerpo -and $mAbajo -gt 0) { return $true }
+    ($a.c -lt $a.o -and $b.c -lt $b.o -and $z.c -le $z.o -and ($a.o - $a.c) -gt ($b.o - $b.c) -and ($b.o - $b.c) -gt ($z.o - $z.c)) }
+$slPos = 0; $avisoNoticia = ''
 function Senal([string]$b, [string]$m, $p, [string]$por) {   # 9/12: la senal de una base abre la base y sus variantes activas (no las retiradas)
+    $nt = Noticia; if ($nt) { if ($script:avisoNoticia -ne $nt) { $script:avisoNoticia = $nt; "{0}  NOTICIAS: no se abre nada hasta 30 min despues de «{1}»" -f (Get-Date).ToString('h:mm:ss tt', $inv), $nt | Out-Host }; return }
     foreach ($id in @($b) + @($VAR | Where-Object { $_.base -eq $b } | ForEach-Object { $_.id })) { if ($id -notin $RETIRADAS -and $REGLAS.ContainsKey($id)) { Abrir $id $m $p $por } } }
 function Abrir([string]$e, [string]$m, $p, [string]$por) {
     if (-not $est.bancas.ContainsKey($e)) { $est.bancas[$e] = $Banca }; if (-not $cierres.ContainsKey($e)) { $cierres[$e] = [Collections.ArrayList]::new() }
@@ -176,7 +209,7 @@ function Abrir([string]$e, [string]$m, $p, [string]$por) {
     $est.bancas[$e] -= ($usd + $RedSol * $su)
     $est.abiertas = @($est.abiertas) + [pscustomobject]@{ estrategia = $e; token = $m; simbolo = $p.simbolo; motivo_entrada = $por; t_senal = $tSen; t_in = $tEnt
         atraso_s = [Math]::Round($tEnt - $tSen, 2); usd = $usd; sol_in = [double]$lam / 1e9; tokens_raw = [string]$q.outAmount
-        impacto_pct = [Math]::Round(100 * [double]$q.priceImpactPct, 3); liq = $p.liq; edad_h = [Math]::Round($p.edad_h, 2); t_check = 0; franja = $fr.franja; franja_estado = $fr.estado; id = ("{0}-{1}" -f $e, [int64]$tEnt); pico = 0.0; t_tray = 0; p_tray = -999 }
+        impacto_pct = [Math]::Round(100 * [double]$q.priceImpactPct, 3); liq = $p.liq; edad_h = [Math]::Round($p.edad_h, 2); t_check = 0; franja = $fr.franja; franja_estado = $fr.estado; id = ("{0}-{1}" -f $e, [int64]$tEnt); sl_pos = $script:slPos; pico = 0.0; t_tray = 0; p_tray = -999 }
     "{0}  [{1}] COMPRA {2,-10} {3:0.00} $  ({4})  atraso {5} s" -f (Get-Date).ToString('h:mm:ss tt', $inv), $e, $p.simbolo, $usd, $por, [Math]::Round($tEnt - $tSen, 2)
 }
 function Cerrar($x, [string]$motivo, $q) {
@@ -212,7 +245,11 @@ while ((Get-Date) -lt $fin) {
             # B (9/12): los tokens de narrativa siguen en la curva de pump.fun (DexScreener da liq $0); se acepta liq 0 si mueve $10k+ por hora
             if ($u[$m] -eq 'narrativa' -and ($p.liq -ge 5000 -or $p.vh1 -ge 10000) -and $p.m5 -gt 0 -and $p.b5 -gt $p.s5) { Senal 'B' $m $p ("narrativa m5 +{0}% vol1h {1:0}" -f $p.m5, $p.vh1) }
             if ($cons[$m] -ge 2) { Senal 'C' $m $p ("{0} billeteras en 30 min" -f $cons[$m]) }
-            if ($p.edad_h -ge 2 -and $p.liq -ge 20000 -and $p.h1 -le -30 -and $p.m5 -gt 0 -and $p.b5 -gt $p.s5) { Senal 'D' $m $p ("h1 {0}% y rebota m5 +{1}%" -f $p.h1, $p.m5) }
+            if ($p.edad_h -ge 2 -and $p.liq -ge 20000 -and $p.h1 -le -30 -and $p.m5 -gt 0 -and $p.b5 -gt $p.s5) { Senal 'D' $m $p ("h1 {0}% y rebota m5 +{1}%" -f $p.h1, $p.m5)
+                if (ZonaCompradores (Velas $p.pool)) { Senal 'J' $m $p ("h1 {0}% rebota con compradores en la zona" -f $p.h1) } }
+            # I (9/12): spring de Wyckoff en sobrevivientes de 1-7 dias; el stop va bajo la mecha que rompio el piso
+            if ($p.edad_h -ge 24 -and $p.edad_h -le 168 -and $p.liq -ge 30000 -and $p.vh24 -ge 50000 -and $p.pool) { $sp = Spring (Velas $p.pool)
+                if ($sp) { $slPos = [Math]::Round($sp.sl, 1); Senal 'I' $m $p ("spring: rompio el piso {0:0.0}% y volvio, stop {1}%" -f (100 * (1 - $sp.mecha / $sp.piso)), $slPos); $slPos = 0 } }
             # F (9/12): graduado hace <= 30 min de la curva de pump.fun a PumpSwap; filtra por supervivencia (solo ~1 de 58 se gradua)
             if ($p.dex -eq 'pumpswap' -and $m.EndsWith('pump') -and $p.edad_h -le 0.5 -and $p.liq -ge 10000 -and $p.b5 -ge $p.s5 -and $p.m5 -ge -15 -and $p.m5 -le 30) { Senal 'F' $m $p ("graduado hace {0:0} min, liq {1:0}" -f (60 * $p.edad_h), $p.liq) }
             # G (9/12): sobreviviente de 1-7 dias con segunda ola (sube en 6 h, 1 h y 5 min, volumen y compras)
@@ -238,7 +275,8 @@ while ((Get-Date) -lt $fin) {
                 if ($q) { $pct = 100 * (([double]$q.outAmount / 1e9 - 2 * $RedSol) / [double]$x.sol_in - 1)
                     if ($pct -gt [double]$x.pico) { $x.pico = [Math]::Round($pct, 2) }
                     if ($ahora - [double]$x.t_tray -ge 60 -or [Math]::Abs($pct - [double]$x.p_tray) -ge 2) { $x.t_tray = $ahora; $x.p_tray = $pct; try { Add-Content $fTray ("{0},{1},{2}" -f $x.id, [int]($ahora - [double]$x.t_in), [Math]::Round($pct, 2)) -Encoding UTF8 } catch {} }
-                    if ($pct -le -$R.sl) { $motivo = 'stop_loss' } elseif ($pct -ge $R.tp) { $motivo = 'take_profit' }
+                    $slx = if ([double]$x.sl_pos -gt 0) { [double]$x.sl_pos } else { $R.sl }
+                    if ($pct -le -$slx) { $motivo = 'stop_loss' } elseif ($pct -ge $R.tp) { $motivo = 'take_profit' }
                     elseif ($R.tr -gt 0 -and [double]$x.pico -ge 20 -and $pct -le [double]$x.pico - $R.tr) { $motivo = 'trailing' } }
             }
             if ($motivo -and (Cerrar $x $motivo $q)) { $est.abiertas = @($est.abiertas | Where-Object { -not ($_.estrategia -eq $x.estrategia -and $_.token -eq $x.token) }); Guardar }

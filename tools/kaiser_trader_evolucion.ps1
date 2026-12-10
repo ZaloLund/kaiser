@@ -12,7 +12,8 @@ param([string]$Carpeta = (Join-Path (Split-Path $PSScriptRoot -Parent) 'registro
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
 $fVar = Join-Path $Carpeta 'trader_variantes.json'; $fLog = Join-Path $Carpeta 'trader_evolucion.csv'; $fT = Join-Path $Carpeta 'trader.csv'
 $BASE = @{ A = @{ tp = 50; sl = 30; h = 6; tr = 0 }; B = @{ tp = 50; sl = 30; h = 6; tr = 0 }; C = @{ tp = 50; sl = 30; h = 24; tr = 0 }; D = @{ tp = 30; sl = 20; h = 6; tr = 0 }
-    F = @{ tp = 50; sl = 25; h = 2; tr = 15 }; G = @{ tp = 40; sl = 20; h = 24; tr = 15 }; H = @{ tp = 50; sl = 30; h = 6; tr = 15 } }
+    F = @{ tp = 50; sl = 25; h = 2; tr = 15 }; G = @{ tp = 40; sl = 20; h = 24; tr = 15 }; H = @{ tp = 50; sl = 30; h = 6; tr = 15 }
+    I = @{ tp = 40; sl = 20; h = 12; tr = 15 }; J = @{ tp = 30; sl = 20; h = 6; tr = 0 } }
 $ahora = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 $st = if (Test-Path $fVar) { Get-Content $fVar -Raw | ConvertFrom-Json } else { $null }
 $var = [Collections.ArrayList]::new(); $ret = [Collections.ArrayList]::new(); $ult = 0
