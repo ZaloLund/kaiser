@@ -45,3 +45,21 @@ if ($cx.Count) {
         $g = @($cx | Where-Object { (D $_.tok_m5_pct) -gt $b[1] -and (D $_.tok_m5_pct) -le $b[2] })
         if ($g.Count) { "    {0,-24} {1,3} copias  neto {2,7:+0.00;-0.00} $" -f $b[0], $g.Count, (($g | ForEach-Object { D $_.resultado_usd }) | Measure-Object -Sum).Sum } }
 }
+# 9/12: lo mismo para el TRADER PROPIO (trader_trayecto.csv, cada cotizacion que mueve 2+ puntos o 1 por minuto), por estrategia.
+# Suma la regla TRAILING: despues de +20 %, vender si cae 15 puntos desde el pico. Neto con -2 % de costo extra por trade.
+function Trailing($pts, $realPct, [double]$sl, [double]$tp, [double]$tr) { $pico = -1e9
+    foreach ($x in $pts) { if ($x.s -le 0) { continue }; if ($x.p -gt $pico) { $pico = $x.p }; if ($x.p -le -$sl -or $x.p -ge $tp -or ($pico -ge 20 -and $x.p -le $pico - $tr)) { return $x.p } }
+    $realPct }
+$tt = @{}; foreach ($t in (Leer (Join-Path $Carpeta 'trader_trayecto.csv'))) { if (-not $tt[$t.id]) { $tt[$t.id] = [Collections.ArrayList]::new() }; [void]$tt[$t.id].Add(@{ s = (D $t.seg); p = (D $t.pct) }) }
+$tc = @(Leer (Join-Path $Carpeta 'trader.csv') | Where-Object { $_.id -and $tt[$_.id] -and $tt[$_.id].Count -ge 3 })
+if ($tc.Count) {
+    "SALIDAS EN SOMBRA del TRADER (neto con -2 % de costo): {0} trades con trayecto" -f $tc.Count
+    foreach ($g in ($tc | Group-Object estrategia | Sort-Object Name)) {
+        $r = [ordered]@{ real = 0.0; SL15 = 0.0; SL20 = 0.0; 'mitad+30' = 0.0; trailing15 = 0.0; '30min' = 0.0; '2h' = 0.0 }
+        foreach ($c in $g.Group) { $u = D $c.usd; $rp = D $c.resultado_pct; $pts = @($tt[$c.id] | Sort-Object { $_.s }); $k = 0.02 * $u
+            $r.real += $u * $rp / 100 - $k; $r.SL15 += $u * (Regla $pts $rp 15 50 86400) / 100 - $k; $r.SL20 += $u * (Regla $pts $rp 20 50 86400) / 100 - $k
+            $m = $pts | Where-Object { $_.p -ge 30 } | Select-Object -First 1; $r['mitad+30'] += $u * $(if ($m) { 0.5 * $m.p + 0.5 * $rp } else { $rp }) / 100 - $k
+            $r.trailing15 += $u * (Trailing $pts $rp 30 50 15) / 100 - $k; $r['30min'] += $u * (Regla $pts $rp 30 50 1800) / 100 - $k; $r['2h'] += $u * (Regla $pts $rp 30 50 7200) / 100 - $k }
+        "  {0} ({1}): " -f $g.Name, $g.Count + (($r.Keys | ForEach-Object { "{0} {1:+0.00;-0.00}" -f $_, $r[$_] }) -join ' | ')
+    }
+}
