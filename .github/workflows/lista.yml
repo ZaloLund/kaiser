@@ -4,7 +4,7 @@
 name: lista
 on:
   schedule:
-    - cron: '0 12 * * *'   # 12:00 UTC = 4 am LA (5 am en verano)
+    - cron: '0 0,6,12,18 * * *'   # 15/12: 4 veces por dia; sigue el ciclo donde quedo y, si ya esta completo, termina enseguida
   workflow_dispatch:
     inputs:
       todo:
@@ -43,8 +43,8 @@ jobs:
         env:
           HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
         run: |
-          extra=""; [ "${{ github.event.inputs.todo }}" = "si" ] && extra="-Todo"
-          pwsh -File tools/kaiser_lista_viva.ps1 -Carpeta datos/listas -Helius $extra 2>&1 | grep -v -i "api-key" | tail -n 30
+          extra=""; case "${{ github.event.inputs.todo }}" in si|true) extra="-Todo";; esac
+          pwsh -File tools/kaiser_lista_viva.ps1 -Carpeta datos/listas -Helius -MaxMin 240 $extra 2>&1 | grep --line-buffered -v -i "api-key"
 
       - name: Guardar
         if: always()

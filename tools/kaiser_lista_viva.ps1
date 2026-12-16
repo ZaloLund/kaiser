@@ -9,7 +9,10 @@
 # Diario: mide la lista actual + kolscan. Domingo (o -Todo): mide tambien las 518 del server.
 # Archivos (en -Carpeta, repo privado): candidatas_kolscan.json, billeteras_pnl.csv, billeteras_vivas.csv (formato del radar),
 # lista_cambios.csv (quien entro y quien salio, con sus numeros).
-param([string]$Carpeta = '', [int]$Max = 100, [switch]$Todo, [int]$MaxTx = 150, [switch]$Helius, [switch]$SinKolscan)
+param([string]$Carpeta = '', [int]$Max = 100, [switch]$Todo, [int]$MaxTx = 150, [switch]$Helius, [switch]$SinKolscan, [double]$MaxMin = 0, [double]$CicloHoras = 20)
+# 15/12: POR TANDAS. Medir todas no entra en las 5 h de la nube (7 corridas cortadas sin guardar nada). Un CICLO (lista_ciclo.json)
+# fija las candidatas; cada billetera medida queda en billeteras_pnl_parcial.csv y la corrida siguiente sigue donde quedo. La lista viva
+# cambia solo cuando el ciclo esta completo. No arranca un ciclo nuevo hasta -CicloHoras despues del inicio del anterior (salvo -Todo).
 $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
 $base = Split-Path $PSScriptRoot -Parent
@@ -17,6 +20,13 @@ if (-not $Carpeta) { $Carpeta = Join-Path $base 'datos' }
 $fKim = Join-Path $Carpeta 'billeteras_kimchi.json'; $fKol = Join-Path $Carpeta 'candidatas_kolscan.json'
 $fViva = Join-Path $Carpeta 'billeteras_vivas.csv'; $fCamb = Join-Path $Carpeta 'lista_cambios.csv'
 function Json($f) { if (Test-Path $f) { @((Get-Content $f -Raw -Encoding UTF8 | ConvertFrom-Json) | ForEach-Object { $_ } | Where-Object { $_.trackedWalletAddress }) } else { @() } }
+$fCiclo = Join-Path $Carpeta 'lista_ciclo.json'; $fParc = Join-Path $Carpeta 'billeteras_pnl_parcial.csv'; $fCand = Join-Path $Carpeta 'candidatas_hoy.json'
+$ciclo = if (Test-Path $fCiclo) { Get-Content $fCiclo -Raw | ConvertFrom-Json } else { $null }
+$ahoraU = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$sigueCiclo = $ciclo -and -not $ciclo.completo -and (Test-Path $fCand)
+if ($ciclo -and $ciclo.completo -and -not $Todo -and $ahoraU - [int64]$ciclo.inicio -lt $CicloHoras * 3600) { "el ciclo ya esta completo; el proximo arranca a las {0} h del inicio del anterior" -f $CicloHoras; return }
+$viva = if (Test-Path $fViva) { @(Import-Csv $fViva) } else { @() }
+if ($sigueCiclo) { "sigue el ciclo empezado el $($ciclo.fecha)" } else {
 # --- 1) candidatas de kolscan (pagina publica) ---
 $kol = @{}; foreach ($x in (Json $fKol)) { $kol[$x.trackedWalletAddress] = $x }
 if ($SinKolscan) { "kolscan: salteado (prueba)" } else { try {
@@ -30,15 +40,18 @@ if ($SinKolscan) { "kolscan: salteado (prueba)" } else { try {
 } catch { "kolscan no respondio ($($_.Exception.Message)); sigo con las {0} que ya tenia" -f $kol.Count } }
 @($kol.Values) | ConvertTo-Json | Set-Content $fKol -Encoding UTF8
 # --- 2) a quien medir ---
-$viva = if (Test-Path $fViva) { @(Import-Csv $fViva) } else { @() }
 $cand = @{}
 foreach ($x in $kol.Values) { $cand[$x.trackedWalletAddress] = $x }
 foreach ($x in $viva) { $cand[$x.billetera] = [pscustomobject]@{ name = $x.nombre; trackedWalletAddress = $x.billetera } }
 if ($Todo -or (Get-Date).DayOfWeek -eq 'Sunday' -or -not $viva.Count) { foreach ($x in (Json $fKim)) { if (-not $cand.ContainsKey($x.trackedWalletAddress)) { $cand[$x.trackedWalletAddress] = $x } } }
-$fCand = Join-Path $Carpeta 'candidatas_hoy.json'; @($cand.Values) | ConvertTo-Json | Set-Content $fCand -Encoding UTF8
-"midiendo {0} candidatas (lista actual {1})..." -f $cand.Count, $viva.Count
-$arg = @{ Lista = $fCand; DirSalida = $Carpeta; MaxTx = $MaxTx }; if ($Helius) { $arg.Helius = $true }
-& (Join-Path $PSScriptRoot 'kaiser_billeteras_pnl.ps1') @arg
+@($cand.Values) | ConvertTo-Json | Set-Content $fCand -Encoding UTF8
+if (Test-Path $fParc) { Move-Item $fParc (Join-Path $Carpeta 'billeteras_pnl_parcial_anterior.csv') -Force }
+$ciclo = [pscustomobject]@{ inicio = $ahoraU; fecha = (Get-Date).ToString('yyyy-MM-dd HH:mm', $inv); candidatas = $cand.Count; completo = $false }
+$ciclo | ConvertTo-Json | Set-Content $fCiclo -Encoding UTF8 }
+"midiendo {0} candidatas (lista actual {1})..." -f $ciclo.candidatas, $viva.Count
+$arg = @{ Lista = $fCand; DirSalida = $Carpeta; MaxTx = $MaxTx; Parcial = $fParc; MaxMin = $MaxMin }; if ($Helius) { $arg.Helius = $true }
+$sal1 = @(& (Join-Path $PSScriptRoot 'kaiser_billeteras_pnl.ps1') @arg); $sal1
+if (@($sal1 | Where-Object { "$_" -like 'INCOMPLETO*' }).Count -or -not @($sal1 | Where-Object { "$_" -like 'Listo:*' }).Count) { return }
 # --- 3) quien entra, quien sigue, quien sale ---
 $pnl = @{}; foreach ($x in (Import-Csv (Join-Path $Carpeta 'billeteras_pnl.csv'))) { $pnl[$x.billetera] = $x }
 $antes = @{}; foreach ($x in $viva) { $antes[$x.billetera] = 1 }
@@ -59,3 +72,4 @@ if ($elegidas.Count) {
 }
 if (-not $elegidas.Count) { Set-Content $fViva '"nombre","billetera","tx_24h","ultima","leida","propias_24h"' -Encoding UTF8 }
 "LISTA VIVA: {0} billeteras ({1} entran, {2} salen). Si quedan menos de 10, el radar sigue con la lista del Secret." -f $elegidas.Count, $ent, $sal
+$ciclo.completo = $true; $ciclo | ConvertTo-Json | Set-Content $fCiclo -Encoding UTF8

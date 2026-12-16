@@ -9,7 +9,8 @@
 #   (si vende en segundos, copiarla con ~2 s de atraso no sirve). Tambien se mira solo sus compras de 1+ SOL.
 # Salida: datos\billeteras_pnl.csv (todas, con numeros) y datos\billeteras_nuevas.csv (las que pasan, formato del radar).
 # Uso: kaiser_billeteras_pnl.ps1 [-Dias 7] [-MaxTx 250] [-Solo <dir1,dir2>]
-param([int]$Dias = 7, [int]$MaxTx = 250, [string]$Rpc = 'https://api.mainnet-beta.solana.com', [string]$Solo = '', [switch]$Helius, [int]$PausaMs = 120, [string]$Lista = '', [string]$Sufijo = '', [string]$DirSalida = '')   # 9/12: -Lista datos\billeteras_kolscan.json -Sufijo _kolscan
+param([int]$Dias = 7, [int]$MaxTx = 250, [string]$Rpc = 'https://api.mainnet-beta.solana.com', [string]$Solo = '', [switch]$Helius, [int]$PausaMs = 120, [string]$Lista = '', [string]$Sufijo = '', [string]$DirSalida = '',
+    [string]$Parcial = '', [double]$MaxMin = 0)   # 15/12: -Parcial guarda cada billetera apenas se mide y al volver a correr saltea las ya medidas; -MaxMin corta antes del limite de la nube.   # 9/12: -Lista datos\billeteras_kolscan.json -Sufijo _kolscan
 $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
 $base = Split-Path $PSScriptRoot -Parent
@@ -27,16 +28,21 @@ function Rpc([string]$metodo, $params) {
         try { $script:pedidos++; $r = Invoke-RestMethod $Rpc -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 20; Start-Sleep -Milliseconds $PausaMs; return $r.result }
         catch { Start-Sleep -Milliseconds (800 * [Math]::Pow(2, $k)) }   # 429: esperar y reintentar (sin imprimir el error: trae la URL)
     }
-    $null
+    $script:fallidos++; $null
 }
 if (-not $Lista) { $Lista = Join-Path $base 'datos\billeteras_kimchi.json' }
 $todas = Get-Content $Lista -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($Solo) { $s = $Solo -split ','; $todas = @($todas | Where-Object { $_.trackedWalletAddress -in $s }) }
-$filas = [Collections.Generic.List[object]]::new(); $vistas = @{}; $n = 0
+$filas = [Collections.Generic.List[object]]::new(); $vistas = @{}; $n = 0; $script:fallidos = 0; $tCorrida = Get-Date; $completo = $true
+if ($Parcial -and (Test-Path $Parcial)) { $enLista = @{}; foreach ($w in $todas) { if ($w.trackedWalletAddress) { $enLista[$w.trackedWalletAddress] = 1 } }
+    foreach ($x in (Import-Csv $Parcial)) { if ($enLista.ContainsKey($x.billetera) -and -not $vistas.ContainsKey($x.billetera)) { $vistas[$x.billetera] = 1; $x.pasa = $x.pasa -eq 'True'; $filas.Add($x) } }
+    Write-Host ("  retoma: {0} billeteras ya medidas en este ciclo" -f $filas.Count) }
 foreach ($w in $todas) {
     $dir = $w.trackedWalletAddress; if (-not $dir -or $vistas.ContainsKey($dir)) { continue }; $vistas[$dir] = 1
     $nom = ($w.name -replace '[,"]', ' ').Trim(); $n++
     if ($nom -match '(?i)bybit|binance|coinbase|kraken|okx|foundation|exchange') { continue }
+    if ($MaxMin -gt 0 -and ((Get-Date) - $tCorrida).TotalMinutes -ge $MaxMin) { $completo = $false; break }
+    $fall0 = $script:fallidos
     # 1) firmas de los ultimos dias (hasta MaxTx)
     $sigs = [Collections.Generic.List[object]]::new(); $antes = $null
     while ($sigs.Count -lt $MaxTx) {
@@ -83,13 +89,16 @@ foreach ($w in $todas) {
     $hold = if ($holds.Count) { $holds[[int]($holds.Count / 2)] } else { $null }
     $gr = @($res | Where-Object grande)
     $pasa = $m1.Count -ge 4 -and $m2.Count -ge 4 -and (S $m1) -gt 0 -and (S $m2) -gt 0 -and (P $m1) -gt 0 -and (P $m2) -gt 0 -and $null -ne $hold -and $hold -ge 2
-    $filas.Add([pscustomobject]@{ nombre = $nom; billetera = $dir; tx_leidas = $sigs.Count; tope_tx = $lleno; tokens = $res.Count
+    $fila = [pscustomobject]@{ nombre = $nom; billetera = $dir; tx_leidas = $sigs.Count; tope_tx = $lleno; tokens = $res.Count
         ganados = @($res | Where-Object { $_.sol -gt 0 }).Count; sol_total = [Math]::Round((S $res), 3); sol_mitad1 = [Math]::Round((S $m1), 3); sol_mitad2 = [Math]::Round((S $m2), 3)
         pct_mitad1 = [Math]::Round((P $m1), 1); pct_mitad2 = [Math]::Round((P $m2), 1); tokens_mitad1 = $m1.Count; tokens_mitad2 = $m2.Count
         hold_mediana_min = $(if ($null -ne $hold) { [Math]::Round($hold, 1) } else { '' })
-        tokens_1sol = $gr.Count; sol_1sol = [Math]::Round((S $gr), 3); pasa = $pasa })
+        tokens_1sol = $gr.Count; sol_1sol = [Math]::Round((S $gr), 3); pasa = $pasa
+        pedidos_fallidos = $script:fallidos - $fall0; medida = (Get-Date).ToString('yyyy-MM-dd HH:mm', $inv) }
+    $filas.Add($fila); if ($Parcial) { $fila | Export-Csv $Parcial -Append -NoTypeInformation -Encoding UTF8 }
     if ($n % 25 -eq 0) { Write-Host ("  {0} billeteras revisadas ({1} pasan, {2} pedidos)" -f $n, @($filas | Where-Object pasa).Count, $pedidos) }
 }
+if (-not $completo) { "INCOMPLETO: {0} billeteras medidas en el ciclo, {1} en la lista. Pedidos: {2}, fallidos: {3}. Sigue en la proxima corrida." -f $filas.Count, @($todas).Count, $pedidos, $script:fallidos; return }
 if (-not $DirSalida) { $DirSalida = Join-Path $base 'datos' }
 $fPnl = Join-Path $DirSalida "billeteras_pnl$Sufijo.csv"
 $filas | Sort-Object { -[double]$_.sol_total } | Export-Csv $fPnl -NoTypeInformation -Encoding UTF8

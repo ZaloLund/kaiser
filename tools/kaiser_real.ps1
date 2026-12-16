@@ -12,7 +12,8 @@
 param([int]$MaxMinutos = 60, [string]$Carpeta = '', [double]$Banca = 40, [double]$Tope = 4, [double]$Tolerancia = 15,
     [double]$StopLoss = 30, [double]$TakeProfit = 50, [double]$MaxHoras = 24, [double]$RedSol = 0.0005,
     [double]$Aterrizaje = 0, [int]$CadaPos = 5, [int]$MaxCotizMin = 50,
-    [double]$MinSolBilletera = 0, [int]$MaxPorBilletera = 0, [switch]$UsarFranjas)   # 7/12 Zalo dijo SI: en la nube van 1 SOL y 2 (ver kaiser.yml)
+    [double]$MinSolBilletera = 0, [int]$MaxPorBilletera = 0, [switch]$UsarFranjas,
+    [int]$TrabadaMin = 10, [int]$MinIntentos = 5, [double]$MinSinRutaMin = 30, [double]$SaludMin = 5)   # 15/12: ver VIGILANCIA. # 7/12 Zalo dijo SI: en la nube van 1 SOL y 2 (ver kaiser.yml)
 $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
 $base = Split-Path $PSScriptRoot -Parent
@@ -38,16 +39,29 @@ function Linea($o) {
     for ($i = 0; $i -lt 5; $i++) { try { Add-Content $fOut ($vals -join ',') -Encoding UTF8; return } catch { Start-Sleep -Milliseconds 200 } }
 }
 # --- limite de cotizaciones (Jupiter gratis) ---
-$cotiz = [Collections.Generic.Queue[double]]::new()
+# 15/12 VIGILANCIA (OK de Zalo): del 9/12 al 15/12 el contador solo se vaciaba al pedir otra cotizacion; al llegar a 42 Kaiser dejaba de
+# mirar las abiertas por horas. Ahora: 1) se vacia solo antes de cada chequeo; 2) las cotizaciones de las abiertas se reparten parejas en
+# el minuto (sin rafagas); 3) primero la posicion que hace mas que no se mira; 4) las TRABADAS (3 «sin ruta» seguidos de Jupiter) se
+# reintentan 1 vez cada -TrabadaMin min; 5) si pasan -MaxHoras y sigue sin ruta en -MinIntentos intentos
+# repartidos en -MinSinRutaMin min, se cierra en $0 con motivo «sin_ruta» (no es un stop). Un 429 o un corte NO cuenta como sin ruta.
+# kaiser_real_salud.csv: cada -SaludMin min, cuantas cotizaciones y cuanto fue lo maximo sin mirar una viva.
+# kaiser_real_limpio.json: desde cuando los datos no tienen huecos por este error (contar solo ENTRADAS posteriores).
+$cotiz = [Collections.Generic.Queue[double]]::new(); $ultErr = ""
+$salud = @{ ok = 0; sin_ruta = 0; e429 = 0; otro = 0; local = 0; maxMin = 0; maxEspera = 0.0 }
+function Vaciar { $t = AhoraS; while ($cotiz.Count -and $cotiz.Peek() -lt $t - 60) { [void]$cotiz.Dequeue() } }
 function Cotizar([string]$in, [string]$out, [string]$monto, [int]$bps) {
-    $t = AhoraS
-    while ($cotiz.Count -and $cotiz.Peek() -lt $t - 60) { [void]$cotiz.Dequeue() }
-    if ($cotiz.Count -ge $MaxCotizMin) { return $null }
-    $cotiz.Enqueue($t)
+    Vaciar; $script:ultErr = ""
+    if ($cotiz.Count -ge $MaxCotizMin) { $script:ultErr = "local"; $salud.local++; return $null }
+    $cotiz.Enqueue((AhoraS)); if ($cotiz.Count -gt $salud.maxMin) { $salud.maxMin = $cotiz.Count }
     try {
         $q = Invoke-RestMethod "https://lite-api.jup.ag/swap/v1/quote?inputMint=$in&outputMint=$out&amount=$monto&slippageBps=$bps" -TimeoutSec 8 -Headers @{ 'User-Agent' = 'kaiser-practica' }
-        if ($q.outAmount) { return $q }
-    } catch {}
+        if ($q.outAmount) { $salud.ok++; return $q }
+        $script:ultErr = "otro"; $salud.otro++
+    } catch {
+        $msg = "$($_.ErrorDetails.Message) $($_.Exception.Message)"
+        $script:ultErr = if ($msg -match "NO_ROUTES_FOUND|No routes found|COULD_NOT_FIND_ANY_ROUTE|TOKEN_NOT_TRADABLE") { "sin_ruta" } elseif ($msg -match "429|Too Many|Rate limit") { "e429" } else { "otro" }
+        $salud[$script:ultErr]++
+    }
     $null
 }
 $solUsd = 0; $tSol = 0
@@ -68,17 +82,19 @@ if (Test-Path $fEstado) {
     $j = Get-Content $fEstado -Raw | ConvertFrom-Json
     $est.libre = [double]$j.libre
     $est.abiertas = @($j.abiertas | ForEach-Object { $_ } | Where-Object { $_ })
+    foreach ($x in $est.abiertas) { foreach ($k in "sin_ruta_n", "t_sin_ruta", "t_ok") { if (-not $x.PSObject.Properties[$k]) { $x | Add-Member -NotePropertyName $k -NotePropertyValue 0 } } }
     if ($j.billeteras) { foreach ($p in $j.billeteras.PSObject.Properties) { $est.billeteras[$p.Name] = @{ n = [int]$p.Value.n; usd = [double]$p.Value.usd } } }
 }
 function Guardar { $est | ConvertTo-Json -Depth 5 | Set-Content $fEstado -Encoding UTF8 }
 function Cerrar($p, [string]$motivo, [double]$tAviso, $qAviso) {
     # Vende al precio de la cotizacion del momento del aviso (en vivo). Con -Aterrizaje > 0 espera y vuelve a cotizar.
     $q2 = $qAviso
-    if ($Aterrizaje -gt 0 -or -not $q2) { $esp = $tAviso + $Aterrizaje - (AhoraS); if ($esp -gt 0) { Start-Sleep -Milliseconds ([int]($esp * 1000)) }
+    if ($motivo -eq "sin_ruta") { $q2 = [pscustomobject]@{ outAmount = 0 } }   # nadie la compra: vale $0 y no hay venta que pagar
+    elseif ($Aterrizaje -gt 0 -or -not $q2) { $esp = $tAviso + $Aterrizaje - (AhoraS); if ($esp -gt 0) { Start-Sleep -Milliseconds ([int]($esp * 1000)) }
         $q = Cotizar $p.token $WSOL $p.tokens_raw 3000; if ($q) { $q2 = $q } }
     if (-not $q2) { return $false }    # sin cotizacion: se reintenta en la proxima vuelta
     $tFin = AhoraS
-    $solOut = [double]$q2.outAmount / 1e9 - $RedSol
+    $solOut = if ($motivo -eq "sin_ruta") { 0.0 } else { [double]$q2.outAmount / 1e9 - $RedSol }
     $su = SolUsd
     $resUsd = ($solOut - $p.sol_in - $RedSol) * $su
     $est.libre += $solOut * $su
@@ -96,7 +112,10 @@ function Cerrar($p, [string]$motivo, [double]$tAviso, $qAviso) {
 # --- arranque: leer el radar desde el final (solo lo nuevo) ---
 $leidas = @(Get-Content $fRadar -Encoding UTF8).Count
 "KAISER REAL (plata de MENTIRA, solo cotizaciones): banca libre {0:0.00} $ de {1} $, tope {2} $, {3} abiertas, tolerancia {4}%." -f $est.libre, $Banca, $Tope, $est.abiertas.Count, $Tolerancia
-$finT = (Get-Date).AddMinutes($MaxMinutos); $ultGuardar = Get-Date; $iPos = 0
+$finT = (Get-Date).AddMinutes($MaxMinutos); $ultGuardar = Get-Date
+$tIni = AhoraS; $tCred = $tIni; $cred = 1.0; $tSalud = $tIni
+$fSalud = Join-Path $reg "kaiser_real_salud.csv"; if (-not (Test-Path $fSalud)) { Add-Content $fSalud "hora,vivas,trabadas,max_cotiz_por_min,ok,sin_ruta,e429,otro,limite_local,max_s_sin_precio_viva" -Encoding Ascii }
+$fLimpio = Join-Path $reg "kaiser_real_limpio.json"; if (-not (Test-Path $fLimpio)) { @{ desde = (Hora $tIni); nota = "Contar solo entradas posteriores. Del 2026-12-09 al arreglo (15/12) hubo huecos de vigilancia de hasta 5 h 46 min." } | ConvertTo-Json | Set-Content $fLimpio -Encoding UTF8 }
 while ((Get-Date) -lt $finT) {
     $t0 = Get-Date
     try { $fs = [IO.FileStream]::new($fRadar, 'Open', 'Read', 'ReadWrite'); $sr = [IO.StreamReader]::new($fs, [Text.Encoding]::UTF8)
@@ -140,7 +159,7 @@ while ((Get-Date) -lt $finT) {
             $p = [pscustomobject]@{ id = $id; nombre = $r.nombre; billetera = $r.billetera; token = $r.token; hora_compra_billetera = $r.hora_tx
                 hora_radar = $r.hora_vista; hora_vista = $base1.hora_vista; hora_entrada = $base1.hora_entrada; t_in = $tEnt
                 atraso_radar_s = $base1.atraso_radar_s; atraso_entrada_s = $base1.atraso_entrada_s; usd = $usd; sol_in = $solIn
-                tokens_raw = [string]$q2.outAmount; impacto_pct = $base1.impacto_pct; t_check = 0; btc_15m_pct = $base1.btc_15m_pct; btc_1h_pct = $base1.btc_1h_pct
+                tokens_raw = [string]$q2.outAmount; impacto_pct = $base1.impacto_pct; t_check = 0; sin_ruta_n = 0; t_sin_ruta = 0; t_ok = $tEnt; btc_15m_pct = $base1.btc_15m_pct; btc_1h_pct = $base1.btc_1h_pct
                 sol_billetera = $r.sol; tok_m5_pct = ''; tok_h1_pct = ''; tok_liq_usd = ''; tok_edad_h = ''; franja = $fr.franja; franja_estado = $fr.estado }
             $cx = Contexto $r.token   # despues de entrar: no suma atraso a la entrada
             if ($cx) { $p.tok_m5_pct = $cx.m5; $p.tok_h1_pct = $cx.h1; $p.tok_liq_usd = $cx.liq; $p.tok_edad_h = $cx.edad }
@@ -149,22 +168,37 @@ while ((Get-Date) -lt $finT) {
             "{0}  COMPRA {1,-12} {2:0.00} $ de {3}...  atraso {4} s (radar {5} s)  impacto {6}%" -f (Get-Date).ToString('h:mm:ss tt', $inv), $r.nombre, $usd, $r.token.Substring(0, 6), $base1.atraso_entrada_s, $base1.atraso_radar_s, $base1.impacto_pct
         }
     }
-    # Salidas: revisa UNA posicion por vuelta (cada posicion ~cada $CadaPos s), sin pasarse del limite de cotizaciones
-    $abiertas = @($est.abiertas)
-    if ($abiertas.Count) {
-        $iPos = ($iPos + 1) % $abiertas.Count; $p = $abiertas[$iPos]
-        $ahora = AhoraS
-        if ($ahora - [double]$p.t_check -ge $CadaPos -and $cotiz.Count -lt $MaxCotizMin - 8) {   # deja 8 cotizaciones por minuto para entrar
-            $p.t_check = $ahora
-            $motivo = $null; $q = $null
-            if ($ahora - [double]$p.t_in -ge $MaxHoras * 3600) { $motivo = 'tiempo' }
-            else {
-                $q = Cotizar $p.token $WSOL $p.tokens_raw 3000
-                if ($q) { $pct = 100 * (([double]$q.outAmount / 1e9 - 2 * $RedSol) / [double]$p.sol_in - 1); Tray $p.id ($ahora - [double]$p.t_in) $pct
-                    if ($pct -le -$StopLoss) { $motivo = 'stop_loss' } elseif ($pct -ge $TakeProfit) { $motivo = 'take_profit' } }
+    # Salidas (15/12, ver VIGILANCIA arriba): una posicion por vuelta. Si a una trabada le toca su reintento (1 cada -TrabadaMin min), va
+    # ella; todo lo demas es para las vivas, la que hace mas que no se mira primero. El credito reparte las cotizaciones parejas y deja 8 por minuto para entrar.
+    $ahora = AhoraS; $tope = $MaxCotizMin - 8
+    $cred = [Math]::Min(2.0, $cred + ($ahora - $tCred) * $tope / 60.0); $tCred = $ahora
+    foreach ($x in $est.abiertas) { if ([int]$x.sin_ruta_n -lt 3) { $e = $ahora - [Math]::Max([double]$x.t_ok, $tIni); if ($e -gt $salud.maxEspera) { $salud.maxEspera = $e } } }
+    Vaciar
+    if (@($est.abiertas).Count -and $cred -ge 1 -and $cotiz.Count -lt $tope) {
+        $p = @($est.abiertas | Where-Object { [int]$_.sin_ruta_n -ge 3 -and $ahora - [double]$_.t_check -ge $TrabadaMin * 60 } | Sort-Object { [double]$_.t_check })[0]
+        if (-not $p) { $p = @($est.abiertas | Where-Object { [int]$_.sin_ruta_n -lt 3 -and $ahora - [double]$_.t_check -ge $CadaPos } | Sort-Object { [double]$_.t_check })[0] }
+        if ($p) {
+            $p.t_check = $ahora; $cred -= 1; $motivo = $null; $vieja = $ahora - [double]$p.t_in -ge $MaxHoras * 3600
+            $q = Cotizar $p.token $WSOL $p.tokens_raw 3000
+            if ($q) {
+                $p.sin_ruta_n = 0; $p.t_sin_ruta = 0; $p.t_ok = AhoraS
+                $pct = 100 * (([double]$q.outAmount / 1e9 - 2 * $RedSol) / [double]$p.sol_in - 1); Tray $p.id ($ahora - [double]$p.t_in) $pct
+                if ($vieja) { $motivo = 'tiempo' } elseif ($pct -le -$StopLoss) { $motivo = 'stop_loss' } elseif ($pct -ge $TakeProfit) { $motivo = 'take_profit' }
+            } elseif ($ultErr -eq 'sin_ruta') {
+                if ([int]$p.sin_ruta_n -eq 0) { $p.t_sin_ruta = $ahora }
+                $p.sin_ruta_n = [int]$p.sin_ruta_n + 1
+                if ($p.sin_ruta_n -eq 3) { "{0}  TRABADA {1} {2}...: Jupiter no le encuentra ruta; se reintenta cada {3} min" -f (Get-Date).ToString('h:mm:ss tt', $inv), $p.nombre, $p.token.Substring(0, 6), $TrabadaMin }
+                if ($vieja -and $p.sin_ruta_n -ge $MinIntentos -and $ahora - [double]$p.t_sin_ruta -ge $MinSinRutaMin * 60) { $motivo = 'sin_ruta' }
             }
-            if ($motivo -and (Cerrar $p $motivo $ahora $q)) { $est.abiertas = @($est.abiertas | Where-Object { $_.id -ne $p.id }) }
+            if ($motivo -and (Cerrar $p $motivo $ahora $q)) { $est.abiertas = @($est.abiertas | Where-Object { $_.id -ne $p.id }); Guardar }
         }
+    }
+    if ($ahora - $tSalud -ge $SaludMin * 60) {
+        $tr = @($est.abiertas | Where-Object { [int]$_.sin_ruta_n -ge 3 }).Count; $vi = @($est.abiertas).Count - $tr
+        $ls = "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9:0.0}" -f (Hora $ahora), $vi, $tr, $salud.maxMin, $salud.ok, $salud.sin_ruta, $salud.e429, $salud.otro, $salud.local, $salud.maxEspera
+        try { Add-Content $fSalud $ls -Encoding Ascii } catch {}
+        "  salud: $ls"
+        foreach ($k in @($salud.Keys)) { $salud[$k] = 0 }; $tSalud = $ahora
     }
     if (((Get-Date) - $ultGuardar).TotalSeconds -ge 30) { Guardar; $ultGuardar = Get-Date }
     $resto = 1000 - ((Get-Date) - $t0).TotalMilliseconds; if ($resto -gt 0) { Start-Sleep -Milliseconds ([int]$resto) }
