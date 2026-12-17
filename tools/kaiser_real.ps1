@@ -78,14 +78,37 @@ $tabF = $null; $tTabF = 0
 function EstadoFranja { if (-not $script:tabF -or (AhoraS) - $script:tTabF -gt 3600) { $script:tabF = TablaFranjas @(LeerCsv $fOut | Where-Object estado -eq 'cerrada') 'hora_entrada' 'resultado_usd'; $script:tTabF = AhoraS }
     $k = Franja (Get-Date); @{ franja = $k; estado = $script:tabF[$k].estado } }
 # --- estado ---
-$est = @{ libre = $Banca; abiertas = @(); billeteras = @{} }
+$est = @{ libre = $Banca; abiertas = @(); billeteras = @{}; ajustes = @() }
 if (Test-Path $fEstado) {
     $j = Get-Content $fEstado -Raw | ConvertFrom-Json
     $est.libre = [double]$j.libre
+    $est.ajustes = @($j.ajustes | ForEach-Object { $_ } | Where-Object { $_ })
     $est.abiertas = @($j.abiertas | ForEach-Object { $_ } | Where-Object { $_ })
     foreach ($x in $est.abiertas) { foreach ($k in "sin_ruta_n", "t_sin_ruta", "t_ok") { if (-not $x.PSObject.Properties[$k]) { $x | Add-Member -NotePropertyName $k -NotePropertyValue 0 } } }
     if ($j.billeteras) { foreach ($p in $j.billeteras.PSObject.Properties) { $est.billeteras[$p.Name] = @{ n = [int]$p.Value.n; usd = [double]$p.Value.usd } } }
 }
+# 16/12 AJUSTE DE BANCA (OK de Zalo): el error del tope desparejo los montos. kaiser_real_ajuste_banca.json {id, desde, base, nota}: UNA sola vez
+# (queda anotado en el estado y en kaiser_real_ajustes.csv) la banca pasa a ser base + lo que habrian dado con montos de $Tope las copias cerradas con
+# entrada desde «desde», menos lo que hay puesto en las abiertas. Para «billetera_mala», las copias de ese tramo con otro monto cuentan como de $Tope.
+# El libro (kaiser_real.csv) no se toca.
+function N($x) { [double]::Parse("$x", $inv) }
+function Parejo($r) { $Tope * (N $r.resultado_pct) / 100 }
+function ResCuenta($r) { foreach ($a in $est.ajustes) { if ($r.hora_entrada -ge "$($a.desde)" -and $r.hora_salida -le "$($a.hasta)" -and [Math]::Abs((N $r.usd) - $Tope) -gt 0.01) { return (Parejo $r) } }; N $r.resultado_usd }
+$fAj = Join-Path $reg 'kaiser_real_ajuste_banca.json'; $fAjL = Join-Path $reg 'kaiser_real_ajustes.csv'
+if (Test-Path $fAj) { $aj = Get-Content $fAj -Raw | ConvertFrom-Json
+    $yaAj = @($est.ajustes | Where-Object { $_.id -eq $aj.id }).Count -or ((Test-Path $fAjL) -and @(Import-Csv $fAjL | Where-Object { $_.id -eq $aj.id }).Count)
+    if (-not $yaAj) {
+        $dAj = if ($aj.desde -is [datetime]) { $aj.desde.ToString('yyyy-MM-dd HH:mm:ss', $inv) } else { [string]$aj.desde }; $hAj = Hora (AhoraS)
+        $cAj = @(LeerCsv $fOut | Where-Object { $_.estado -eq 'cerrada' -and $_.hora_entrada -ge $dAj }); $sAj = 0.0; foreach ($r in $cAj) { $sAj += Parejo $r }
+        $pAj = 0.0; if (@($est.abiertas).Count) { $suAj = SolUsd; foreach ($p in $est.abiertas) { $pAj += [double]$p.usd + $RedSol * $suAj } }
+        $antesAj = $est.libre; $est.libre = [double]$aj.base + $sAj - $pAj
+        $est.ajustes = @($est.ajustes) + [pscustomobject]@{ id = [string]$aj.id; desde = $dAj; hasta = $hAj; antes = $antesAj; despues = $est.libre }
+        foreach ($r in $cAj) { $w = $est.billeteras[$r.billetera]; if ($w -and "$($r.atraso_entrada_s)" -ne '' -and (N $r.atraso_entrada_s) -le $MaxAtraso) { $w.usd += (ResCuenta $r) - (N $r.resultado_usd) } }
+        $est | ConvertTo-Json -Depth 5 | Set-Content $fEstado -Encoding UTF8
+        if (-not (Test-Path $fAjL)) { Set-Content $fAjL 'id,fecha,banca_antes,banca_despues,monto,copias,resultado_parejo,nota' -Encoding UTF8 }
+        Add-Content $fAjL ('{0},{1},{2:0.0000},{3:0.0000},{4:0.0000},{5},{6:0.0000},{7}' -f $aj.id, $hAj, $antesAj, $est.libre, ($est.libre - $antesAj), $cAj.Count, $sAj, ("$($aj.nota)" -replace '[,\r\n]', ' ')) -Encoding UTF8
+        "AJUSTE DE BANCA {0}: {1:0.00} -> {2:0.00} USD ({3} copias parejas: {4:+0.00;-0.00;0.00}; puesto en abiertas {5:0.00})" -f $aj.id, $antesAj, $est.libre, $cAj.Count, $sAj, $pAj
+    } }
 # 16/12 (OK de Zalo): las billeteras de kaiser_real_desbloqueo.json (billetera -> fecha) cuentan para «billetera_mala» solo las copias con
 # ENTRADA desde esa fecha. Se recalcula del libro en cada arranque; el libro no se toca. La regla (5+ cerradas y neto negativo) es la misma.
 $fDes = Join-Path $reg 'kaiser_real_desbloqueo.json'
@@ -93,7 +116,7 @@ if (Test-Path $fDes) {
     $cer = @(LeerCsv $fOut | Where-Object estado -eq 'cerrada')
     foreach ($x in @((Get-Content $fDes -Raw | ConvertFrom-Json).billeteras | Where-Object { $_.billetera })) {
         $dsd = if ($x.desde -is [datetime]) { $x.desde.ToString('yyyy-MM-dd HH:mm:ss', $inv) } else { [string]$x.desde }
-        $g = @($cer | Where-Object { $_.billetera -eq $x.billetera -and $_.hora_entrada -ge $dsd -and "$($_.atraso_entrada_s)" -ne '' -and [double]::Parse($_.atraso_entrada_s, $inv) -le $MaxAtraso } | ForEach-Object { [double]::Parse($_.resultado_usd, $inv) })
+        $g = @($cer | Where-Object { $_.billetera -eq $x.billetera -and $_.hora_entrada -ge $dsd -and "$($_.atraso_entrada_s)" -ne '' -and [double]::Parse($_.atraso_entrada_s, $inv) -le $MaxAtraso } | ForEach-Object { ResCuenta $_ })
         $est.billeteras[$x.billetera] = @{ n = $g.Count; usd = [double](($g | Measure-Object -Sum).Sum) }
         "  {0}: cuenta desde {1} -> {2} cerradas, {3:+0.00;-0.00;0.00} $" -f $x.nombre, $dsd, $g.Count, $est.billeteras[$x.billetera].usd
     }

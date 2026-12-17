@@ -14,7 +14,7 @@ $fe = Join-Path $Carpeta 'kaiser_real_estado.json'
 if (Test-Path $fe) { $j = Get-Content $fe -Raw | ConvertFrom-Json; $libre = [double]$j.libre; $ab = @($j.abiertas | ForEach-Object { $_ } | Where-Object { $_ }); $abiertas = $ab.Count; $enJuego = ($ab | ForEach-Object { [double]$_.usd } | Measure-Object -Sum).Sum }
 $gan = @($cer | Where-Object { (D $_.resultado_usd) -gt 0 }).Count
 $tot = ($cer | ForEach-Object { D $_.resultado_usd } | Measure-Object -Sum).Sum
-"KAISER REAL (cotizaciones reales de Jupiter, plata de mentira) | banca `${0:0.00} libre + `${1:0.00} en {2} abiertas (empezo con `${3})" -f $libre, $enJuego, $abiertas, $Banca
+"KAISER REAL (cotizaciones reales de Jupiter, plata de mentira) | banca `${0:0.00} libre + `${1:0.00} en {2} abiertas (empezo con `${3}){4}" -f $libre, $enJuego, $abiertas, $Banca, (@($j.ajustes | Where-Object { $_ } | ForEach-Object { " | ajuste de banca {0}: {1:+0.00;-0.00} `$ (no es ganancia)" -f $_.hasta, ([double]$_.despues - [double]$_.antes) }) -join '')
 "  cerradas {0}: ganaron {1}, perdieron {2} | resultado {3:+0.00;-0.00} $ | no se llenaron {4} | sin plata {5} | billetera mala {6}" -f $cer.Count, $gan, ($cer.Count - $gan), $tot, @($rows | Where-Object estado -eq 'no_lleno').Count, @($rows | Where-Object estado -eq 'sin_plata').Count, @($rows | Where-Object estado -eq 'billetera_mala').Count
 $con = @($rows | Where-Object { $_.atraso_entrada_s })
 if ($con.Count) {
