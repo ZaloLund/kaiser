@@ -32,6 +32,8 @@ $REGLAS = @{ A = @{ tp = 50; sl = 30; h = 6; tr = 0 }; B = @{ tp = 50; sl = 30; 
 # variantes de la mejor (otro tp/sl/h/tr). Las variantes (ej. «G1») entran con la misma senal que su base y tienen su banca.
 $fVar = Join-Path $reg 'trader_variantes.json'
 & (Join-Path $PSScriptRoot 'kaiser_trader_evolucion.ps1') -Carpeta $reg | Out-Host
+# 16/12: AUTONOMIA en sombra: decide sola que estrategia + salida queda ACTIVA (trader_activa.json). Si falla, el trader sigue igual.
+try { & (Join-Path $PSScriptRoot 'kaiser_trader_activa.ps1') -Carpeta $reg | Out-Host } catch { "  autonomia: error (sigo) $($_.Exception.Message)" | Out-Host }
 $VAR = @(); $RETIRADAS = @()
 if (Test-Path $fVar) { $jv = Get-Content $fVar -Raw | ConvertFrom-Json; $RETIRADAS = @($jv.retiradas | Where-Object { $_ })
     foreach ($v in @($jv.variantes | Where-Object { $_ })) { $REGLAS[$v.id] = @{ tp = [double]$v.tp; sl = [double]$v.sl; h = [double]$v.h; tr = [double]$v.tr }; if ($v.activa) { $VAR += $v } } }

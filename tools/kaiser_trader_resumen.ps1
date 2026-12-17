@@ -47,3 +47,5 @@ $ok = @(); $gate = foreach ($e in @($ids | Where-Object { $_ -ne 'E' })) {
 }
 "  veredicto: " + $(if ($ok.Count) { "PASAN " + ($ok -join ', ') + " el gate anti-sobreajuste" } else { 'ninguna todavia (gate: 50+ trades, gana fuera de muestra, le gana al azar y estable en 3 de 4 bloques)' })
 $gate
+# 16/12: autonomia (solo lee, no guarda)
+& (Join-Path $PSScriptRoot 'kaiser_trader_activa.ps1') -Carpeta $Carpeta -SoloVer
