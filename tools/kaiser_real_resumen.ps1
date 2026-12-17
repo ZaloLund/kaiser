@@ -26,7 +26,7 @@ $fl = Join-Path $Carpeta 'kaiser_real_limpio.json'
 if (Test-Path $fl) { $dsd = (Get-Content $fl -Raw | ConvertFrom-Json).desde; if ($dsd -is [datetime]) { $dsd = $dsd.ToString('yyyy-MM-dd HH:mm:ss', $inv) }
     $lim = @($cer | Where-Object { $_.hora_entrada -ge $dsd -and "$($_.atraso_entrada_s)" -ne '' })
     foreach ($g in @(@{ n = 'a tiempo (10 s o menos)'; x = @($lim | Where-Object { (D $_.atraso_entrada_s) -le 10 }) }, @{ n = 'tardias (mas de 10 s, no cuentan)'; x = @($lim | Where-Object { (D $_.atraso_entrada_s) -gt 10 }) })) {
-        "  limpias desde {0}, {1}: {2} cerradas, ganaron {3}, {4:+0.00;-0.00;0.00} $" -f $dsd, $g.n, $g.x.Count, @($g.x | Where-Object { (D $_.resultado_usd) -gt 0 }).Count, [double](($g.x | ForEach-Object { D $_.resultado_usd } | Measure-Object -Sum).Sum) } }
+        "  limpias desde {0}, {1}: {2} cerradas, ganaron {3}, {4:+0.00;-0.00;0.00} $ (con `$4 parejos por copia: {5:+0.00;-0.00;0.00} $){6}" -f $dsd, $g.n, $g.x.Count, @($g.x | Where-Object { (D $_.resultado_usd) -gt 0 }).Count, [double](($g.x | ForEach-Object { D $_.resultado_usd } | Measure-Object -Sum).Sum), [double](($g.x | ForEach-Object { 0.04 * (D $_.resultado_pct) } | Measure-Object -Sum).Sum), $(if (@($g.x | Where-Object { (D $_.usd) -gt 4.01 }).Count) { " OJO: $(@($g.x | Where-Object { (D $_.usd) -gt 4.01 }).Count) entraron con mas de `$4 (error del 15 al 16/12)" }) } }
 $frs = Join-Path $Carpeta 'kaiser_radar_estado.json'
 if (Test-Path $frs) { & (Join-Path $PSScriptRoot 'kaiser_radar_alerta.ps1') -Carpeta $Carpeta -SoloVer }
 # Mismas compras en la copia simulada (normal / sl_tp, precio de DexScreener)

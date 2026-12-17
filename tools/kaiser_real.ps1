@@ -185,11 +185,11 @@ while ((Get-Date) -lt $finT) {
     }
     # Salidas (15/12, ver VIGILANCIA arriba): una posicion por vuelta. Si a una trabada le toca su reintento (1 cada -TrabadaMin min), va
     # ella; todo lo demas es para las vivas, la que hace mas que no se mira primero. El credito reparte las cotizaciones parejas y deja 8 por minuto para entrar.
-    $ahora = AhoraS; $tope = $MaxCotizMin - 8
-    $cred = [Math]::Min(2.0, $cred + ($ahora - $tCred) * $tope / 60.0); $tCred = $ahora
+    $ahora = AhoraS; $topeCotiz = $MaxCotizMin - 8   # 16/12: se llamaba $tope y pisaba $Tope (los $4 por copia): PowerShell no distingue mayusculas
+    $cred = [Math]::Min(2.0, $cred + ($ahora - $tCred) * $topeCotiz / 60.0); $tCred = $ahora
     foreach ($x in $est.abiertas) { if ([int]$x.sin_ruta_n -lt 3) { $e = $ahora - [Math]::Max([double]$x.t_ok, $tIni); if ($e -gt $salud.maxEspera) { $salud.maxEspera = $e } } }
     Vaciar
-    if (@($est.abiertas).Count -and $cred -ge 1 -and $cotiz.Count -lt $tope) {
+    if (@($est.abiertas).Count -and $cred -ge 1 -and $cotiz.Count -lt $topeCotiz) {
         $p = @($est.abiertas | Where-Object { [int]$_.sin_ruta_n -ge 3 -and $ahora - [double]$_.t_check -ge $TrabadaMin * 60 } | Sort-Object { [double]$_.t_check })[0]
         if (-not $p) { $p = @($est.abiertas | Where-Object { [int]$_.sin_ruta_n -lt 3 -and $ahora - [double]$_.t_check -ge $CadaPos } | Sort-Object { [double]$_.t_check })[0] }
         if ($p) {
