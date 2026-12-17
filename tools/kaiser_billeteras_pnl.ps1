@@ -90,7 +90,8 @@ foreach ($w in $todas) {
     $estado = if ($mal -or ($leidas -and $nulas -gt 0.1 * $leidas)) { 'sin_medir' } elseif ($ruido) { 'ruido' } elseif (-not $firmadas) { 'sin_firmas' } else { 'medida' }
     if ($estado -eq 'sin_medir') { $tok = @{} }
     # 2) por token, resultado
-    $res = @(foreach ($m in $tok.Keys) { $x = $tok[$m]
+    $incompletas = @($tok.Keys | Where-Object { $tok[$_].comprado -gt 0 -and $tok[$_].vendido -gt 1.1 * $tok[$_].comprado })   # 16/12: vendio mas de lo que se ve comprar: compro antes de la ventana y la ganancia seria falsa
+    $res = @(foreach ($m in $tok.Keys) { if ($m -in $incompletas) { continue }; $x = $tok[$m]
         if ($x.puesto -le 0 -or $x.t0 -eq [long]::MaxValue) { continue }
         $cerrado = $x.comprado -gt 0 -and $x.vendido -ge 0.9 * $x.comprado
         if (-not $cerrado -and $ahora - $x.t0 -lt 86400) { continue }
@@ -110,7 +111,7 @@ foreach ($w in $todas) {
         pct_mitad1 = [Math]::Round((P $m1), 1); pct_mitad2 = [Math]::Round((P $m2), 1); tokens_mitad1 = $m1.Count; tokens_mitad2 = $m2.Count
         hold_mediana_min = $(if ($null -ne $hold) { [Math]::Round($hold, 1) } else { '' })
         tokens_1sol = $gr.Count; sol_1sol = [Math]::Round((S $gr), 3); pasa = $pasa
-        pedidos_fallidos = $script:fallidos - $fall0; medida = (Get-Date).ToString('yyyy-MM-dd HH:mm', $inv) }
+        tokens_incompletos = $incompletas.Count; pedidos_fallidos = $script:fallidos - $fall0; medida = (Get-Date).ToString('yyyy-MM-dd HH:mm', $inv) }
     if ($estado -in 'sin_medir', 'ruido') { foreach ($c in 'ganados', 'sol_total', 'sol_mitad1', 'sol_mitad2', 'pct_mitad1', 'pct_mitad2', 'tokens_mitad1', 'tokens_mitad2', 'tokens_1sol', 'sol_1sol') { $fila.$c = '' } }   # sin dato, no cero
     $filas.Add($fila); if ($Parcial) { $fila | Export-Csv $Parcial -Append -NoTypeInformation -Encoding UTF8 }
     GuardarUso
