@@ -62,7 +62,7 @@ jobs:
           kill $vigila 2>/dev/null || true
           if [ -f "$RUNNER_TEMP/freno" ]; then [ -f $L/lista_freno_hist.csv ] || echo "fecha,motivo" > $L/lista_freno_hist.csv
             echo "$(date '+%Y-%m-%d %H:%M'),\"$(head -c 300 "$RUNNER_TEMP/freno" | tr -d '"\n')\"" >> $L/lista_freno_hist.csv
-            hoy=$(grep -c "^$(date '+%Y-%m-%d')" $L/lista_freno_hist.csv); echo "Frenadas hoy: $hoy"
+            hoy=$(grep "^$(date '+%Y-%m-%d')" $L/lista_freno_hist.csv | grep -vc "regla vieja"); echo "Frenadas hoy: $hoy"
             if [ "$hoy" -ge 3 ]; then echo "3 frenadas el $(date '+%d/%m'): queda frenada hasta que alguien lo revise" > $L/lista_freno.json; fi; fi
           echo "Medicion de billeteras ($(date '+%d/%m %H:%M')): $(grep -E 'INCOMPLETO|PROPUESTA|TERMINADO' salida.txt | tail -1)" > $L/lista_progreso.txt; cat $L/lista_progreso.txt
       - name: Guardar
