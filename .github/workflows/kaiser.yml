@@ -121,6 +121,7 @@ jobs:
           while [ "$(date +%s)" -lt "$fin" ] && [ -n "$(jobs -r)" ]; do
             sleep 30
             if [ $(( $(date +%s) - ultimo )) -ge 900 ]; then
+              pwsh -File tools/kaiser_radar_alerta.ps1 -Carpeta datos/registros || true   # 16/12: avisa al celular si el radar lleva 2 h sin poder leer (aunque se haya caido)
               guardar; ultimo=$(date +%s)
               tail -n 3 radar.log copia.log real.log narrativa.log analista.log trader.log
             fi

@@ -21,6 +21,14 @@ if ($con.Count) {
     "  tiempos (mediana): la billetera compra -> radar la ve {0} s -> nuestra orden entra {1} s | al vender: aviso -> venta {2} s" -f (Med ($con | ForEach-Object { D $_.atraso_radar_s })), (Med ($con | ForEach-Object { D $_.atraso_entrada_s })), (Med ($cer | ForEach-Object { D $_.atraso_salida_s }))
     "  impacto de nuestro monto en el precio (mediana): {0}%" -f (Med ($con | ForEach-Object { D $_.impacto_pct }))
 }
+# 16/12: VEREDICTO solo con datos limpios (entradas desde kaiser_real_limpio.json) y copias a tiempo (<= 10 s); las tardias van aparte
+$fl = Join-Path $Carpeta 'kaiser_real_limpio.json'
+if (Test-Path $fl) { $dsd = (Get-Content $fl -Raw | ConvertFrom-Json).desde; if ($dsd -is [datetime]) { $dsd = $dsd.ToString('yyyy-MM-dd HH:mm:ss', $inv) }
+    $lim = @($cer | Where-Object { $_.hora_entrada -ge $dsd -and "$($_.atraso_entrada_s)" -ne '' })
+    foreach ($g in @(@{ n = 'a tiempo (10 s o menos)'; x = @($lim | Where-Object { (D $_.atraso_entrada_s) -le 10 }) }, @{ n = 'tardias (mas de 10 s, no cuentan)'; x = @($lim | Where-Object { (D $_.atraso_entrada_s) -gt 10 }) })) {
+        "  limpias desde {0}, {1}: {2} cerradas, ganaron {3}, {4:+0.00;-0.00;0.00} $" -f $dsd, $g.n, $g.x.Count, @($g.x | Where-Object { (D $_.resultado_usd) -gt 0 }).Count, [double](($g.x | ForEach-Object { D $_.resultado_usd } | Measure-Object -Sum).Sum) } }
+$frs = Join-Path $Carpeta 'kaiser_radar_estado.json'
+if (Test-Path $frs) { & (Join-Path $PSScriptRoot 'kaiser_radar_alerta.ps1') -Carpeta $Carpeta -SoloVer }
 # Mismas compras en la copia simulada (normal / sl_tp, precio de DexScreener)
 $fc = Join-Path $Carpeta 'kaiser_copias.csv'
 if ($cer.Count -and (Test-Path $fc)) {

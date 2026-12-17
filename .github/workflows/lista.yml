@@ -40,11 +40,10 @@ jobs:
           git -C datos config user.email "kaiser-bot@users.noreply.github.com"
 
       - name: Medir y renovar la lista
-        env:
-          HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+        # 16/12: SIN Helius a proposito: usa el RPC publico para que la medicion nunca deje al radar sin cupo
         run: |
           extra=""; case "${{ github.event.inputs.todo }}" in si|true) extra="-Todo";; esac
-          pwsh -File tools/kaiser_lista_viva.ps1 -Carpeta datos/listas -Helius -MaxMin 240 $extra 2>&1 | grep --line-buffered -v -i "api-key"
+          pwsh -File tools/kaiser_lista_viva.ps1 -Carpeta datos/listas -MaxMin 240 -TopeDia 40000 $extra 2>&1 | grep --line-buffered -v -i "api-key"
 
       - name: Guardar
         if: always()

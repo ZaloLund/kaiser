@@ -10,7 +10,12 @@
 # Salida: datos\billeteras_pnl.csv (todas, con numeros) y datos\billeteras_nuevas.csv (las que pasan, formato del radar).
 # Uso: kaiser_billeteras_pnl.ps1 [-Dias 7] [-MaxTx 250] [-Solo <dir1,dir2>]
 param([int]$Dias = 7, [int]$MaxTx = 250, [string]$Rpc = 'https://api.mainnet-beta.solana.com', [string]$Solo = '', [switch]$Helius, [int]$PausaMs = 120, [string]$Lista = '', [string]$Sufijo = '', [string]$DirSalida = '',
-    [string]$Parcial = '', [double]$MaxMin = 0)   # 15/12: -Parcial guarda cada billetera apenas se mide y al volver a correr saltea las ya medidas; -MaxMin corta antes del limite de la nube.   # 9/12: -Lista datos\billeteras_kolscan.json -Sufijo _kolscan
+    [string]$Parcial = '', [double]$MaxMin = 0, [int]$MaxLeer = 450, [int]$SinFirmaCorte = 80, [int]$TopeDia = 0, [string]$Uso = '', [int]$MaxIntentos = 3, [string]$Detalle = '')
+# 16/12 (la corrida del 15/12 agoto el cupo de Helius y anoto ceros falsos). Ahora: 1) -MaxTx cuenta transacciones FIRMADAS por la billetera, no
+# el ruido que otros le mandan (lee hasta -MaxLeer; si las primeras -SinFirmaCorte no tienen ninguna firmada, corta: «ruido», no se puede medir). 2) Si falla
+# un solo pedido la billetera queda «sin_medir» (nunca en cero) y se reintenta en otra corrida, hasta -MaxIntentos. 3) -TopeDia pedidos
+# por dia (archivo -Uso). 4) Si el RPC dice que no hay cupo, para ahi. 5) La nube usa el RPC publico: no toca el cupo del radar.
+#      # 15/12: -Parcial guarda cada billetera apenas se mide y al volver a correr saltea las ya medidas; -MaxMin corta antes del limite de la nube.   # 9/12: -Lista datos\billeteras_kolscan.json -Sufijo _kolscan
 $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
 $base = Split-Path $PSScriptRoot -Parent
@@ -23,56 +28,66 @@ $ESTABLES = @('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF
 $desde = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $Dias * 86400
 $ahora = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 function Rpc([string]$metodo, $params) {
+    $script:fallo = $false; if ($script:parar) { $script:fallo = $true; return $null }
     $body = @{ jsonrpc = '2.0'; id = 1; method = $metodo; params = $params } | ConvertTo-Json -Depth 6 -Compress
-    for ($k = 0; $k -lt 5; $k++) {
-        try { $script:pedidos++; $r = Invoke-RestMethod $Rpc -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 20; Start-Sleep -Milliseconds $PausaMs; return $r.result }
-        catch { Start-Sleep -Milliseconds (800 * [Math]::Pow(2, $k)) }   # 429: esperar y reintentar (sin imprimir el error: trae la URL)
+    for ($k = 0; $k -lt 6; $k++) {
+        if ($TopeDia -gt 0 -and $usoN + $script:pedidos -ge $TopeDia) { $script:parar = "tope de $TopeDia pedidos por dia"; break }
+        try { $script:pedidos++; $r = Invoke-RestMethod $Rpc -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 20; Start-Sleep -Milliseconds $PausaMs; if ($r.error) { throw 'error del RPC' }; return $r.result }
+        catch { if ("$($_.ErrorDetails.Message)" -match 'max usage') { $script:parar = 'el RPC no tiene mas cupo'; break }
+            Start-Sleep -Milliseconds (800 * [Math]::Pow(2, $k)) }   # 429: esperar y reintentar (sin imprimir el error: trae la URL)
     }
-    $script:fallidos++; $null
+    $script:fallidos++; $script:fallo = $true; $null
 }
+$parar = ''; $fallo = $false; $usoN = 0; $hoyU = (Get-Date).ToString('yyyy-MM-dd', $inv)
+if ($Uso -and (Test-Path $Uso)) { $ju = Get-Content $Uso -Raw | ConvertFrom-Json; if ("$($ju.fecha)" -eq $hoyU) { $usoN = [int]$ju.n } }
+function GuardarUso { if ($Uso) { @{ fecha = $hoyU; n = $usoN + $script:pedidos } | ConvertTo-Json -Compress | Set-Content $Uso -Encoding Ascii } }
 if (-not $Lista) { $Lista = Join-Path $base 'datos\billeteras_kimchi.json' }
 $todas = Get-Content $Lista -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($Solo) { $s = $Solo -split ','; $todas = @($todas | Where-Object { $_.trackedWalletAddress -in $s }) }
 $filas = [Collections.Generic.List[object]]::new(); $vistas = @{}; $n = 0; $script:fallidos = 0; $tCorrida = Get-Date; $completo = $true
 if ($Parcial -and (Test-Path $Parcial)) { $enLista = @{}; foreach ($w in $todas) { if ($w.trackedWalletAddress) { $enLista[$w.trackedWalletAddress] = 1 } }
-    foreach ($x in (Import-Csv $Parcial)) { if ($enLista.ContainsKey($x.billetera) -and -not $vistas.ContainsKey($x.billetera)) { $vistas[$x.billetera] = 1; $x.pasa = $x.pasa -eq 'True'; $filas.Add($x) } }
+    $ult = [ordered]@{}; $int = @{}; foreach ($x in (Import-Csv $Parcial)) { if ($enLista.ContainsKey($x.billetera)) { $ult[$x.billetera] = $x; $int[$x.billetera] = 1 + [int]$int[$x.billetera] } }   # vale la ultima fila de cada una
+    foreach ($b in @($ult.Keys)) { $x = $ult[$b]; if ($x.estado -ne 'sin_medir' -or $int[$b] -ge $MaxIntentos) { $vistas[$b] = 1; $x.pasa = $x.pasa -eq 'True'; $filas.Add($x) } }
     Write-Host ("  retoma: {0} billeteras ya medidas en este ciclo" -f $filas.Count) }
 foreach ($w in $todas) {
     $dir = $w.trackedWalletAddress; if (-not $dir -or $vistas.ContainsKey($dir)) { continue }; $vistas[$dir] = 1
     $nom = ($w.name -replace '[,"]', ' ').Trim(); $n++
     if ($nom -match '(?i)bybit|binance|coinbase|kraken|okx|foundation|exchange') { continue }
-    if ($MaxMin -gt 0 -and ((Get-Date) - $tCorrida).TotalMinutes -ge $MaxMin) { $completo = $false; break }
+    if ($parar -or ($MaxMin -gt 0 -and ((Get-Date) - $tCorrida).TotalMinutes -ge $MaxMin)) { $completo = $false; break }
     $fall0 = $script:fallidos
-    # 1) firmas de los ultimos dias (hasta MaxTx)
-    $sigs = [Collections.Generic.List[object]]::new(); $antes = $null
-    while ($sigs.Count -lt $MaxTx) {
+    # 1) transacciones de los ultimos dias, de la mas nueva a la mas vieja, hasta juntar MaxTx firmadas por ella
+    $tok = @{}; $firmadas = 0; $leidas = 0; $nulas = 0; $antes = $null; $sigo = $true; $mal = $false; $ruido = $false
+    while ($sigo) {
         $p = @{ limit = 100 }; if ($antes) { $p.before = $antes }
-        $r = @(Rpc 'getSignaturesForAddress' @($dir, $p)); if (-not $r -or -not $r.Count -or -not $r[0]) { break }
-        foreach ($x in $r) { if ($x.blockTime -ge $desde -and -not $x.err) { $sigs.Add($x) } }
-        $antes = $r[-1].signature; if ($r[-1].blockTime -lt $desde -or $r.Count -lt 100) { break }
-    }
-    $lleno = $sigs.Count -ge $MaxTx
-    $tok = @{}
-    if ($sigs.Count -ge 4) {
-        foreach ($s in $sigs) {
-            $t = Rpc 'getTransaction' @($s.signature, @{ encoding = 'jsonParsed'; maxSupportedTransactionVersion = 0 })
-            if (-not $t -or -not $t.meta) { continue }
+        $r = @(Rpc 'getSignaturesForAddress' @($dir, $p) | ForEach-Object { $_ } | Where-Object { $_ }); if ($fallo) { $mal = $true; break }; if (-not $r.Count) { break }
+        $antes = $r[-1].signature; if ($r[-1].blockTime -lt $desde -or $r.Count -lt 100) { $sigo = $false }
+        foreach ($s in $r) {
+            if ($s.err -or $s.blockTime -lt $desde) { continue }
+            if ($firmadas -ge $MaxTx -or $leidas -ge $MaxLeer) { $sigo = $false; break }
+            if ($leidas -ge $SinFirmaCorte -and -not $firmadas) { $ruido = $true; $sigo = $false; break }
+            $t = Rpc 'getTransaction' @($s.signature, @{ encoding = 'jsonParsed'; maxSupportedTransactionVersion = 0 }); if ($fallo) { $mal = $true; break }
+            $leidas++; if (-not $t -or -not $t.meta) { $nulas++; continue }
             $keys = @($t.transaction.message.accountKeys); $i = -1
             for ($k = 0; $k -lt $keys.Count; $k++) { if ($keys[$k].pubkey -eq $dir) { $i = $k; break } }
-            if ($i -lt 0 -or -not $keys[$i].signer) { continue }   # solo lo que firmo ella
+            if ($i -lt 0 -or -not $keys[$i].signer) { continue }; $firmadas++   # solo lo que firmo ella
             $sol = ([double]$t.meta.postBalances[$i] - [double]$t.meta.preBalances[$i]) / 1e9
             $d = @{}
             foreach ($b in @($t.meta.preTokenBalances)) { if ($b -and $b.owner -eq $dir) { $d[$b.mint] = [double]$d[$b.mint] - [double]$b.uiTokenAmount.uiAmountString } }
             foreach ($b in @($t.meta.postTokenBalances)) { if ($b -and $b.owner -eq $dir) { $d[$b.mint] = [double]$d[$b.mint] + [double]$b.uiTokenAmount.uiAmountString } }
             if ($d.ContainsKey($WSOL)) { $sol += $d[$WSOL]; $d.Remove($WSOL) }
             $m = @($d.Keys | Where-Object { [Math]::Abs($d[$_]) -gt 0 }); if ($m.Count -ne 1 -or $m[0] -in $ESTABLES) { continue }
-            $m = $m[0]; $q = $d[$m]
+            $m = $m[0]; $q = $d[$m]; if ($Detalle) { Add-Content $Detalle ("{0},{1},{2},{3},{4}" -f $dir, $s.signature, $m, $sol.ToString('R', $inv), $q.ToString('R', $inv)) }
             if (-not $tok[$m]) { $tok[$m] = @{ t0 = [long]::MaxValue; tUltVenta = 0; puesto = 0.0; sacado = 0.0; comprado = 0.0; vendido = 0.0; maxCompra = 0.0 } }
             $x = $tok[$m]
             if ($q -gt 0 -and $sol -lt -0.005) { $x.puesto += -$sol; $x.comprado += $q; if ($s.blockTime -lt $x.t0) { $x.t0 = $s.blockTime }; if (-$sol -gt $x.maxCompra) { $x.maxCompra = -$sol } }
             elseif ($q -lt 0 -and $sol -gt 0) { $x.sacado += $sol; $x.vendido += -$q; if ($s.blockTime -gt $x.tUltVenta) { $x.tUltVenta = $s.blockTime } }
         }
+        if ($mal) { break }
     }
+    $lleno = $firmadas -ge $MaxTx -or $leidas -ge $MaxLeer
+    if ($mal -and $parar) { $completo = $false; break }   # se corto por cupo o tope: esta billetera ni se anota, se mide otro dia
+    $estado = if ($mal -or ($leidas -and $nulas -gt 0.1 * $leidas)) { 'sin_medir' } elseif ($ruido) { 'ruido' } elseif (-not $firmadas) { 'sin_firmas' } else { 'medida' }
+    if ($estado -eq 'sin_medir') { $tok = @{} }
     # 2) por token, resultado
     $res = @(foreach ($m in $tok.Keys) { $x = $tok[$m]
         if ($x.puesto -le 0 -or $x.t0 -eq [long]::MaxValue) { continue }
@@ -88,21 +103,27 @@ foreach ($w in $todas) {
     $holds = @($res | Where-Object { $null -ne $_.hold } | ForEach-Object { $_.hold } | Sort-Object)
     $hold = if ($holds.Count) { $holds[[int]($holds.Count / 2)] } else { $null }
     $gr = @($res | Where-Object grande)
-    $pasa = $m1.Count -ge 4 -and $m2.Count -ge 4 -and (S $m1) -gt 0 -and (S $m2) -gt 0 -and (P $m1) -gt 0 -and (P $m2) -gt 0 -and $null -ne $hold -and $hold -ge 2
-    $fila = [pscustomobject]@{ nombre = $nom; billetera = $dir; tx_leidas = $sigs.Count; tope_tx = $lleno; tokens = $res.Count
+    $pasa = $estado -eq 'medida' -and $m1.Count -ge 4 -and $m2.Count -ge 4 -and (S $m1) -gt 0 -and (S $m2) -gt 0 -and (P $m1) -gt 0 -and (P $m2) -gt 0 -and $null -ne $hold -and $hold -ge 2
+    $fila = [pscustomobject]@{ nombre = $nom; billetera = $dir; estado = $estado; tx_leidas = $leidas; tx_firmadas = $firmadas; tope_tx = $lleno; tokens = $(if ($estado -in 'sin_medir', 'ruido') { '' } else { $res.Count })
         ganados = @($res | Where-Object { $_.sol -gt 0 }).Count; sol_total = [Math]::Round((S $res), 3); sol_mitad1 = [Math]::Round((S $m1), 3); sol_mitad2 = [Math]::Round((S $m2), 3)
         pct_mitad1 = [Math]::Round((P $m1), 1); pct_mitad2 = [Math]::Round((P $m2), 1); tokens_mitad1 = $m1.Count; tokens_mitad2 = $m2.Count
         hold_mediana_min = $(if ($null -ne $hold) { [Math]::Round($hold, 1) } else { '' })
         tokens_1sol = $gr.Count; sol_1sol = [Math]::Round((S $gr), 3); pasa = $pasa
         pedidos_fallidos = $script:fallidos - $fall0; medida = (Get-Date).ToString('yyyy-MM-dd HH:mm', $inv) }
+    if ($estado -in 'sin_medir', 'ruido') { foreach ($c in 'ganados', 'sol_total', 'sol_mitad1', 'sol_mitad2', 'pct_mitad1', 'pct_mitad2', 'tokens_mitad1', 'tokens_mitad2', 'tokens_1sol', 'sol_1sol') { $fila.$c = '' } }   # sin dato, no cero
     $filas.Add($fila); if ($Parcial) { $fila | Export-Csv $Parcial -Append -NoTypeInformation -Encoding UTF8 }
+    GuardarUso
     if ($n % 25 -eq 0) { Write-Host ("  {0} billeteras revisadas ({1} pasan, {2} pedidos)" -f $n, @($filas | Where-Object pasa).Count, $pedidos) }
 }
-if (-not $completo) { "INCOMPLETO: {0} billeteras medidas en el ciclo, {1} en la lista. Pedidos: {2}, fallidos: {3}. Sigue en la proxima corrida." -f $filas.Count, @($todas).Count, $pedidos, $script:fallidos; return }
+GuardarUso
+$sinM = @($filas | Where-Object { $_.estado -eq 'sin_medir' }).Count; $faltaReint = 0
+if ($Parcial -and (Test-Path $Parcial)) { $cu = @{}; foreach ($x in (Import-Csv $Parcial)) { $cu[$x.billetera] = 1 + [int]$cu[$x.billetera] }; $faltaReint = @($filas | Where-Object { $_.estado -eq 'sin_medir' -and $cu[$_.billetera] -lt $MaxIntentos }).Count }
+if ($faltaReint) { $completo = $false }
+if (-not $completo) { "INCOMPLETO: {0} billeteras medidas en el ciclo, {1} sin medir, {2} en la lista. Pedidos: {3}, fallidos: {4}.{5} Sigue en la proxima corrida." -f ($filas.Count - $sinM), $sinM, @($todas).Count, $pedidos, $script:fallidos, $(if ($parar) { " Pare: $parar." } else { '' }); return }
 if (-not $DirSalida) { $DirSalida = Join-Path $base 'datos' }
 $fPnl = Join-Path $DirSalida "billeteras_pnl$Sufijo.csv"
-$filas | Sort-Object { -[double]$_.sol_total } | Export-Csv $fPnl -NoTypeInformation -Encoding UTF8
+$filas | Sort-Object { $_.estado -eq 'sin_medir' }, { -[double]$_.sol_total } | Export-Csv $fPnl -NoTypeInformation -Encoding UTF8
 $nuevas = @($filas | Where-Object pasa | Sort-Object { -([Math]::Min([double]$_.sol_mitad1, [double]$_.sol_mitad2)) })
 $nuevas | ForEach-Object { [pscustomobject]@{ nombre = $_.nombre; billetera = $_.billetera; tx_24h = $_.tx_leidas; ultima = ''; leida = 'True'; propias_24h = [Math]::Max(1, $_.tokens) } } |
     Export-Csv (Join-Path $DirSalida "billeteras_nuevas$Sufijo.csv") -NoTypeInformation -Encoding UTF8
-"Listo: {0} billeteras medidas, {1} con tokens contables, {2} PASAN (ganan en las 2 mitades). Pedidos: {3}. Detalle: datos\billeteras_pnl.csv" -f $filas.Count, @($filas | Where-Object { $_.tokens -gt 0 }).Count, $nuevas.Count, $pedidos
+"Listo: {0} billeteras medidas, {1} sin medir, {2} tapadas por ruido, {3} con tokens contables, {4} PASAN (ganan en las 2 mitades). Pedidos: {5}. Detalle: datos\billeteras_pnl.csv" -f ($filas.Count - $sinM), $sinM, @($filas | Where-Object { $_.estado -eq 'ruido' }).Count, @($filas | Where-Object { $_.tokens -ne '' -and [int]$_.tokens -gt 0 }).Count, $nuevas.Count, $pedidos

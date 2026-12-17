@@ -13,7 +13,7 @@ param([int]$MaxMinutos = 60, [string]$Carpeta = '', [double]$Banca = 40, [double
     [double]$StopLoss = 30, [double]$TakeProfit = 50, [double]$MaxHoras = 24, [double]$RedSol = 0.0005,
     [double]$Aterrizaje = 0, [int]$CadaPos = 5, [int]$MaxCotizMin = 50,
     [double]$MinSolBilletera = 0, [int]$MaxPorBilletera = 0, [switch]$UsarFranjas,
-    [int]$TrabadaMin = 10, [int]$MinIntentos = 5, [double]$MinSinRutaMin = 30, [double]$SaludMin = 5)   # 15/12: ver VIGILANCIA. # 7/12 Zalo dijo SI: en la nube van 1 SOL y 2 (ver kaiser.yml)
+    [int]$TrabadaMin = 10, [int]$MinIntentos = 5, [double]$MinSinRutaMin = 30, [double]$SaludMin = 5, [double]$MaxAtraso = 10)   # 15/12: ver VIGILANCIA. # 7/12 Zalo dijo SI: en la nube van 1 SOL y 2 (ver kaiser.yml)
 $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
 $base = Split-Path $PSScriptRoot -Parent
@@ -92,11 +92,14 @@ if (Test-Path $fDes) {
     $cer = @(LeerCsv $fOut | Where-Object estado -eq 'cerrada')
     foreach ($x in @((Get-Content $fDes -Raw | ConvertFrom-Json).billeteras | Where-Object { $_.billetera })) {
         $dsd = if ($x.desde -is [datetime]) { $x.desde.ToString('yyyy-MM-dd HH:mm:ss', $inv) } else { [string]$x.desde }
-        $g = @($cer | Where-Object { $_.billetera -eq $x.billetera -and $_.hora_entrada -ge $dsd } | ForEach-Object { [double]::Parse($_.resultado_usd, $inv) })
+        $g = @($cer | Where-Object { $_.billetera -eq $x.billetera -and $_.hora_entrada -ge $dsd -and "$($_.atraso_entrada_s)" -ne '' -and [double]::Parse($_.atraso_entrada_s, $inv) -le $MaxAtraso } | ForEach-Object { [double]::Parse($_.resultado_usd, $inv) })
         $est.billeteras[$x.billetera] = @{ n = $g.Count; usd = [double](($g | Measure-Object -Sum).Sum) }
         "  {0}: cuenta desde {1} -> {2} cerradas, {3:+0.00;-0.00;0.00} $" -f $x.nombre, $dsd, $g.Count, $est.billeteras[$x.billetera].usd
     }
 }
+# 16/12: TARDIAS = entraron mas de -MaxAtraso s despues que la billetera (pasa cuando el radar lee con el RPC publico). Se copian y se anotan
+# igual, pero no cuentan para «billetera_mala» ni para el veredicto: no miden lo mismo que una copia a 1-2 s.
+function Tardia($x) { "$($x.atraso_entrada_s)" -ne '' -and [double]::Parse("$($x.atraso_entrada_s)", $inv) -gt $MaxAtraso }
 function Guardar { $est | ConvertTo-Json -Depth 5 | Set-Content $fEstado -Encoding UTF8 }
 function Cerrar($p, [string]$motivo, [double]$tAviso, $qAviso) {
     # Vende al precio de la cotizacion del momento del aviso (en vivo). Con -Aterrizaje > 0 espera y vuelve a cotizar.
@@ -111,7 +114,7 @@ function Cerrar($p, [string]$motivo, [double]$tAviso, $qAviso) {
     $resUsd = ($solOut - $p.sol_in - $RedSol) * $su
     $est.libre += $solOut * $su
     $w = $est.billeteras[$p.billetera]; if (-not $w) { $w = @{ n = 0; usd = 0.0 }; $est.billeteras[$p.billetera] = $w }
-    $w.n++; $w.usd += $resUsd
+    if (-not (Tardia $p)) { $w.n++; $w.usd += $resUsd }
     Linea @{ id = $p.id; nombre = $p.nombre; billetera = $p.billetera; token = $p.token; hora_compra_billetera = $p.hora_compra_billetera
         hora_radar = $p.hora_radar; hora_vista = $p.hora_vista; hora_entrada = $p.hora_entrada; atraso_radar_s = $p.atraso_radar_s; atraso_entrada_s = $p.atraso_entrada_s
         usd = $p.usd; sol_in = $p.sol_in; impacto_pct = $p.impacto_pct; estado = 'cerrada'; hora_salida = (Hora $tFin); motivo = $motivo

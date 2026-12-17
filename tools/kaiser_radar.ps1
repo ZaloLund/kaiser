@@ -49,6 +49,16 @@ function Pedir([string]$metodo, $params) {
     $null
 }
 
+# 16/12: ESTADO del radar (kaiser_radar_estado.json, cada minuto; sobrevive entre corridas). t_oye = ultimo mensaje del websocket; t_lee = ultima
+# lectura buena. Si no hay compras que leer, cada 10 min prueba con getSlot; pero si la ultima lectura de verdad fallo, la prueba no alcanza:
+# solo otra lectura buena lo arregla. kaiser_radar_alerta.ps1 avisa si pasan 2 h. Asi «no hubo compras» no se confunde con «no pude leer».
+function AhoraU { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+$fEstR = Join-Path $regDir 'kaiser_radar_estado.json'
+$rad = @{ t_oye = (AhoraU); t_lee = (AhoraU); fallas = 0; ok = 0; mal = 0; t_swap = 0; tPrueba = (AhoraU) }
+if (Test-Path $fEstR) { try { $je = Get-Content $fEstR -Raw | ConvertFrom-Json; $rad.t_oye = [int64]$je.t_oye; $rad.t_lee = [int64]$je.t_lee; $rad.fallas = [int]$je.fallas; $rad.t_swap = [int64]$je.t_swap } catch {} }
+function GuardarEstado { [ordered]@{ hora = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $inv); t_oye = $rad.t_oye; t_lee = $rad.t_lee; fallas = $rad.fallas; lecturas_ok = $rad.ok; lecturas_mal = $rad.mal; t_swap = $rad.t_swap
+        fuente = $(if ($RpcHelius -and (Get-Date) -ge $script:heliusHasta -and $uso.n -lt $TopeHeliusDia) { 'helius' } else { 'publico' }) } | ConvertTo-Json | Set-Content $fEstR -Encoding Ascii }
+
 # Lee una transaccion y dice si fue COMPRA o VENTA de un token contra SOL, desde el punto de vista de la billetera
 function Leer-Swap([string]$firma, [string]$dir) {
     $tx = $null
@@ -56,6 +66,7 @@ function Leer-Swap([string]$firma, [string]$dir) {
         $tx = Pedir 'getTransaction' @($firma, @{ encoding = 'jsonParsed'; maxSupportedTransactionVersion = 0; commitment = 'confirmed' })
         if (-not $tx) { Start-Sleep -Milliseconds 600 }
     }
+    if ($tx) { $rad.ok++; $rad.fallas = 0; $rad.t_lee = AhoraU } else { $rad.mal++; $rad.fallas++ }
     if (-not $tx -or $tx.meta.err) { return $null }
     $keys = @($tx.transaction.message.accountKeys | ForEach-Object { $_.pubkey })
     $i = [array]::IndexOf($keys, $dir); if ($i -lt 0) { return $null }
@@ -103,9 +114,10 @@ $buf = [byte[]]::new(1MB)
 $ws = $null; $rx = $null; $msg = [Text.StringBuilder]::new(); $ultimoUso = Get-Date
 while ((Get-Date) -lt $fin) {
     try {
+        if ($ws -and $ws.State -eq 'Open' -and (AhoraU) - $rad.t_oye -ge 900 -and ((Get-Date) - $tCon).TotalSeconds -ge 900) { "$(Get-Date -Format 'h:mm:ss tt')  15 min sin un solo mensaje: reconecto"; $ws.Abort() }
         if (-not $ws -or $ws.State -ne 'Open') {
             if ($ws) { "$(Get-Date -Format 'h:mm:ss tt')  websocket cortado: reconecto"; $ws.Dispose(); Start-Sleep 3 }
-            $ws = Conectar; $rx = $null; [void]$msg.Clear()
+            $ws = Conectar; $rx = $null; [void]$msg.Clear(); $tCon = Get-Date
             "$(Get-Date -Format 'h:mm:ss tt')  conectado: suscripto a $($lista.Count) billeteras."
         }
         # 1) Recibir avisos del websocket (espera hasta 1 s)
@@ -113,6 +125,7 @@ while ((Get-Date) -lt $fin) {
         if ($rx.Wait(1000)) {
             $res = $rx.Result; $rx = $null
             if ($res.MessageType -eq 'Close') { $ws.Abort(); continue }
+            $rad.t_oye = AhoraU
             [void]$msg.Append([Text.Encoding]::UTF8.GetString($buf, 0, $res.Count))
             if ($res.EndOfMessage) {
                 $txt = $msg.ToString(); [void]$msg.Clear()
@@ -139,18 +152,19 @@ while ((Get-Date) -lt $fin) {
             $hv = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $inv); $ht = [DateTimeOffset]::FromUnixTimeSeconds($x.T).LocalDateTime.ToString('yyyy-MM-dd HH:mm:ss', $inv)
             $linea = '{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10}' -f $hv, $ht, $dem, $q.W.nombre, $q.W.billetera, $x.Tipo, $x.Token, $x.Sol.ToString('0.####', $inv), $x.Tokens.ToString('0.##', $inv), $x.Precio.ToString('0.############', $inv), $q.Firma
             for ($k = 0; $k -lt 10; $k++) { try { Add-Content $fo $linea -Encoding UTF8 -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 300 } }   # la copia puede estar leyendo el archivo
-            if ($x.Tipo -eq 'COMPRA') { $nC++ } else { $nV++ }
+            $rad.t_swap = AhoraU; if ($x.Tipo -eq 'COMPRA') { $nC++ } else { $nV++ }
             Write-Output ("{0}  {1,-16} {2,-6} {3,8} SOL  token {4}...  (la vimos {5} s despues)" -f (Get-Date).ToString('h:mm:ss tt', $inv), $q.W.nombre, $x.Tipo, $x.Sol.ToString('0.###', $inv), $x.Token.Substring(0, 6), $dem)
         }
         if ($vistas.Count -gt 50000) { $vistas.Clear() }
-        if (((Get-Date) - $ultimoUso).TotalSeconds -ge 60) { $uso | ConvertTo-Json -Compress | Set-Content $fUso -Encoding UTF8; $ultimoUso = Get-Date }
+        if ((AhoraU) - $rad.t_lee -ge 600 -and $rad.fallas -eq 0 -and (AhoraU) - $rad.tPrueba -ge 600) { $rad.tPrueba = AhoraU; if (Pedir 'getSlot' @()) { $rad.t_lee = AhoraU } }
+        if (((Get-Date) - $ultimoUso).TotalSeconds -ge 60) { GuardarEstado; $uso | ConvertTo-Json -Compress | Set-Content $fUso -Encoding UTF8; $ultimoUso = Get-Date }
     } catch {
         $m = $_.Exception.Message; if ($clave) { $m = $m.Replace($clave, '***') }   # nunca mostrar la clave
         "$(Get-Date -Format 'h:mm:ss tt')  error (sigo): $m (linea $($_.InvocationInfo.ScriptLineNumber))"; Start-Sleep 3
         if ($ws) { try { $ws.Abort() } catch {} }
     }
 }
-$uso | ConvertTo-Json -Compress | Set-Content $fUso -Encoding UTF8
+$uso | ConvertTo-Json -Compress | Set-Content $fUso -Encoding UTF8; GuardarEstado
 if ($ws) { try { $ws.Abort() } catch {} }
 "Billeteras con mas avisos: " + (($ruido.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 5 | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')
 "KAISER RADAR terminado: $nC compras y $nV ventas. Avisos recibidos: $nAvisos, transacciones leidas: $nLeidas, pedidos a Helius hoy: $($uso.n)."

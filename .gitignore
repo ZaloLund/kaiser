@@ -6,6 +6,7 @@
 !contexto_btc.txt
 !tools/
 !tools/kaiser_radar.ps1
+!tools/kaiser_radar_alerta.ps1
 !tools/kaiser_copia.ps1
 !tools/kaiser_resumen.ps1
 !tools/kaiser_ranking.ps1
