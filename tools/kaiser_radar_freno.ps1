@@ -1,15 +1,35 @@
-# kaiser_radar_freno.ps1 - EL RADAR PRIMERO (16/12): dice si la medicion de billeteras tiene que frenarse. Solo lee los datos que el radar guarda
-# cada 15 min. Escribe «ok» o «FRENO: motivo». Frena si, desde que empezo la medicion (-Desde, hora LA): el radar perdio alguna lectura, tiene
-# fallas seguidas, 2+ operaciones le llegaron con mas de 10 s, no guarda datos hace 45 min, o las dos corridas salen por la misma IP (mismo limite).
-param([Parameter(Mandatory)][string]$Carpeta, [string]$Desde = '', [int]$MalBase = 0, [string]$MiIp = '', [double]$MaxDemora = 10, [int]$MaxViejoMin = 45)
-$inv = [Globalization.CultureInfo]::InvariantCulture; $f = Join-Path $Carpeta 'kaiser_radar_estado.json'
-if (-not (Test-Path $f)) { 'FRENO: el radar no tiene estado'; return }
-$e = Get-Content $f -Raw | ConvertFrom-Json; $viejo = ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$e.t_oye) / 60
-if ($viejo -ge $MaxViejoMin) { 'FRENO: el radar no da senales hace {0:0} min' -f $viejo; return }
-if ([int]$e.fallas -gt 0) { "FRENO: el radar lleva $($e.fallas) lecturas fallidas seguidas"; return }
-$mal = [int]$e.lecturas_mal; if ($mal -gt $MalBase) { "FRENO: el radar perdio $mal lecturas (antes $MalBase)"; return }   # el contador vuelve a 0 en cada corrida del radar
-if ($MiIp -and "$($e.ip)" -eq $MiIp) { 'FRENO: la medicion sale por la misma IP que el radar'; return }
-if ($Desde) { $fs = [IO.FileStream]::new((Join-Path $Carpeta 'kaiser_radar.csv'), 'Open', 'Read', 'ReadWrite'); $sr = [IO.StreamReader]::new($fs); $l = @($sr.ReadToEnd() -split "`r?`n"); $sr.Close()
-    $n = 0; $max = 0; foreach ($x in $l) { $v = $x -split ','; $d = 0; if ($v.Count -ge 11 -and $v[0] -ge $Desde -and [int]::TryParse($v[2], [ref]$d) -and $d -gt $MaxDemora) { $n++; if ($d -gt $max) { $max = $d } } }
-    if ($n -ge 2) { "FRENO: $n operaciones le llegaron al radar con mas de $MaxDemora s (la peor, $max s)"; return } }
+# kaiser_radar_freno.ps1 - EL RADAR PRIMERO (16/12; regla nueva de Z el 17/12). Dice si la medicion de billeteras tiene que frenarse.
+# Solo lee lo que el radar guarda. Las billeteras de -Excluir (sus rafagas ensucian la cuenta) no entran en la comparacion; se anotan aparte.
+#  -Base: mide las 2 h antes de -Ahora (parte con mas de -MaxDemora s, mediana y p90) y escribe el JSON de la base.
+#  sin -Base: compara los ultimos -VentanaMin min (desde -Desde) contra -BaseJson y escribe «ok» o «FRENO: motivo».
+#  Frena si: la parte tardia es mas del doble de la base y hay -MinTardias o mas; la mediana sube mas de -MaxSubeMed s; el radar pierde una
+#  lectura o tiene fallas seguidas; no da senales hace -MaxViejoMin min; o la medicion sale por la misma IP que el radar.
+param([Parameter(Mandatory)][string]$Carpeta, [switch]$Base, [string]$BaseJson = '', [string]$Desde = '', [string]$Ahora = '',
+    [int]$MalBase = 0, [string]$MiIp = '', [string[]]$Excluir = @(), [double]$MaxDemora = 10, [int]$VentanaMin = 30, [int]$BaseMin = 120,
+    [int]$MinTardias = 5, [double]$MaxSubeMed = 3, [int]$MaxViejoMin = 45, [switch]$SinEstado)
+$inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
+$tAhora = if ($Ahora) { [datetime]::ParseExact($Ahora, 'yyyy-MM-dd HH:mm:ss', $inv) } else { Get-Date }
+function Tramo([datetime]$a, [datetime]$b) {
+    $fs = [IO.FileStream]::new((Join-Path $Carpeta 'kaiser_radar.csv'), 'Open', 'Read', 'ReadWrite'); $sr = [IO.StreamReader]::new($fs); $l = @($sr.ReadToEnd() -split "`r?`n"); $sr.Close()
+    $sa = $a.ToString('yyyy-MM-dd HH:mm:ss', $inv); $sb = $b.ToString('yyyy-MM-dd HH:mm:ss', $inv); $d = [Collections.Generic.List[double]]::new(); $fuera = 0; $fueraT = 0
+    foreach ($x in $l) { $v = $x -split ','; $n = 0; if ($v.Count -lt 11 -or $v[0] -lt $sa -or $v[0] -ge $sb -or -not [double]::TryParse($v[2], [Globalization.NumberStyles]::Float, $inv, [ref]$n)) { continue }
+        if ($v[3] -in $Excluir) { $fuera++; if ($n -gt $MaxDemora) { $fueraT++ }; continue }; $d.Add($n) }
+    $o = @($d | Sort-Object); $t = @($o | Where-Object { $_ -gt $MaxDemora }).Count
+    [pscustomobject]@{ desde = $sa; hasta = $sb; n = $o.Count; tardias = $t; parte = $(if ($o.Count) { [Math]::Round($t / $o.Count, 4) } else { 0 })
+        mediana = $(if ($o.Count) { $o[[int][Math]::Floor(($o.Count - 1) / 2)] } else { 0 }); p90 = $(if ($o.Count) { $o[[int][Math]::Floor(0.9 * ($o.Count - 1))] } else { 0 })
+        aparte_n = $fuera; aparte_tardias = $fueraT } }
+if ($Base) { Tramo $tAhora.AddMinutes(-$BaseMin) $tAhora | ConvertTo-Json -Compress; return }
+if (-not $SinEstado) { $f = Join-Path $Carpeta 'kaiser_radar_estado.json'
+    if (-not (Test-Path $f)) { 'FRENO: el radar no tiene estado'; return }
+    $e = Get-Content $f -Raw | ConvertFrom-Json; $viejo = ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$e.t_oye) / 60
+    if ($viejo -ge $MaxViejoMin) { 'FRENO: el radar no da senales hace {0:0} min' -f $viejo; return }
+    if ([int]$e.fallas -gt 0) { "FRENO: el radar lleva $($e.fallas) lecturas fallidas seguidas"; return }
+    $mal = [int]$e.lecturas_mal; if ($mal -gt $MalBase) { "FRENO: el radar perdio $mal lecturas (antes $MalBase)"; return }   # vuelve a 0 en cada corrida del radar
+    if ($MiIp -and "$($e.ip)" -eq $MiIp) { 'FRENO: la medicion sale por la misma IP que el radar'; return } }
+if ($BaseJson) { $b = Get-Content $BaseJson -Raw | ConvertFrom-Json
+    $ini = $tAhora.AddMinutes(-$VentanaMin); if ($Desde) { $d0 = [datetime]::ParseExact($Desde, 'yyyy-MM-dd HH:mm:ss', $inv); if ($d0 -gt $ini) { $ini = $d0 } }
+    $v = Tramo $ini $tAhora; $info = "tardias {0} de {1} ({2:0.0}%, base {3:0.0}%), mediana {4} s (base {5}); aparte {6} con {7} tardias" -f $v.tardias, $v.n, (100 * $v.parte), (100 * [double]$b.parte), $v.mediana, $b.mediana, $v.aparte_n, $v.aparte_tardias
+    if ($v.tardias -ge $MinTardias -and $v.parte -gt 2 * [double]$b.parte) { "FRENO: llegan tarde mas del doble que antes: $info"; return }
+    if ($v.n -and [double]$v.mediana -gt [double]$b.mediana + $MaxSubeMed) { "FRENO: la demora tipica subio mas de $MaxSubeMed s: $info"; return }
+    "ok: $info"; return }
 'ok'
