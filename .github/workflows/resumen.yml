@@ -38,6 +38,7 @@ jobs:
             pwsh -File tools/kaiser_realista.ps1 -Carpeta datos/registros -Banca 40 -Tope 4 | head -n 4   # MODO REALISTA (6/12, OK de Zalo: banca $40, tope $4)
             echo
             pwsh -File tools/kaiser_real_resumen.ps1 -Carpeta datos/registros | head -n 5   # 7/12: modo como si fuera de verdad
+            cat datos/listas/lista_progreso.txt 2>/dev/null || true   # 16/12: medicion de billeteras
             echo
             pwsh -File tools/kaiser_narrativa_resumen.ps1 -Carpeta datos/registros | head -n 4   # 8/12: radar de narrativa (en sombra)
             pwsh -File tools/kaiser_trader_resumen.ps1 -Carpeta datos/registros | head -n 12   # 8/12: trader propio (plata de mentira)

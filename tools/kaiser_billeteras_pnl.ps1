@@ -10,7 +10,7 @@
 # Salida: datos\billeteras_pnl.csv (todas, con numeros) y datos\billeteras_nuevas.csv (las que pasan, formato del radar).
 # Uso: kaiser_billeteras_pnl.ps1 [-Dias 7] [-MaxTx 250] [-Solo <dir1,dir2>]
 param([int]$Dias = 7, [int]$MaxTx = 250, [string]$Rpc = 'https://api.mainnet-beta.solana.com', [string]$Solo = '', [switch]$Helius, [int]$PausaMs = 0, [string]$Lista = '', [string]$Sufijo = '', [string]$DirSalida = '',
-    [string]$Parcial = '', [double]$MaxMin = 0, [int]$MaxLeer = 450, [int]$SinFirmaCorte = 80, [int]$TopeDia = 0, [string]$Uso = '', [int]$MaxIntentos = 3, [string]$Detalle = '')
+    [string]$Parcial = '', [double]$MaxMin = 0, [int]$MaxLeer = 450, [int]$SinFirmaCorte = 80, [int]$TopeDia = 0, [string]$Uso = '', [int]$MaxIntentos = 3, [string]$Detalle = '', [string]$Freno = '')
 # 16/12 (la corrida del 15/12 agoto el cupo de Helius y anoto ceros falsos). Ahora: 1) -MaxTx cuenta transacciones FIRMADAS por la billetera, no
 # el ruido que otros le mandan (lee hasta -MaxLeer; si las primeras -SinFirmaCorte no tienen ninguna firmada, corta: «ruido», no se puede medir). 2) Si falla
 # un solo pedido la billetera queda «sin_medir» (nunca en cero) y se reintenta en otra corrida, hasta -MaxIntentos. 3) -TopeDia pedidos
@@ -32,6 +32,7 @@ function Rpc([string]$metodo, $params) {
     $script:fallo = $false; if ($script:parar) { $script:fallo = $true; return $null }
     $body = @{ jsonrpc = '2.0'; id = 1; method = $metodo; params = $params } | ConvertTo-Json -Depth 6 -Compress
     for ($k = 0; $k -lt 6; $k++) {
+        if ($Freno -and (Test-Path $Freno)) { $script:parar = 'freno: ' + (Get-Content $Freno -TotalCount 1); break }   # 16/12: el radar primero (kaiser_radar_freno.ps1)
         if ($TopeDia -gt 0 -and $usoN + $script:pedidos -ge $TopeDia) { $script:parar = "tope de $TopeDia pedidos por dia"; break }
         try { $script:pedidos++; $r = Invoke-RestMethod $Rpc -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 20; Start-Sleep -Milliseconds $PausaMs; if ($r.error) { throw 'error del RPC' }; return $r.result }
         catch { if ("$($_.ErrorDetails.Message)" -match 'max usage') { $script:parar = 'el RPC no tiene mas cupo'; break }

@@ -1,0 +1,13 @@
+# PRUEBAS en cada cambio de codigo (16/12): si una copia sale con mas de $4, o un cambio a USDT/USDC se anota como compra, esto falla en rojo.
+name: pruebas
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  tope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: pwsh -NoProfile -File tools/prueba_tope.ps1

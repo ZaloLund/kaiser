@@ -15,6 +15,7 @@ param([int]$MaxMinutos = 60, [string]$Carpeta = '', [double]$Banca = 40, [double
     [double]$MinSolBilletera = 0, [int]$MaxPorBilletera = 0, [switch]$UsarFranjas,
     [int]$TrabadaMin = 10, [int]$MinIntentos = 5, [double]$MinSinRutaMin = 30, [double]$SaludMin = 5, [double]$MaxAtraso = 10)   # 15/12: ver VIGILANCIA. # 7/12 Zalo dijo SI: en la nube van 1 SOL y 2 (ver kaiser.yml)
 $ErrorActionPreference = 'Stop'
+Set-Variable -Name TOPE_FIJO -Value $Tope -Option Constant   # 16/12: copia intocable del tope por copia; si algo pisa $Tope, la compra no sale
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
 $base = Split-Path $PSScriptRoot -Parent
 $reg = if ($Carpeta) { $Carpeta } else { Join-Path $base 'registros' }
@@ -156,6 +157,7 @@ while ((Get-Date) -lt $finT) {
             $usd = [Math]::Min($Tope, $est.libre - 2 * $RedSol * $su)
             $fr = EstadoFranja; if ($UsarFranjas -and $fr.estado -eq 'mala') { $usd = [Math]::Min($usd, $Tope / 2) }
             if ($usd -lt 1) { $base1.estado = 'sin_plata'; $base1.banca_libre = $est.libre; Linea $base1; continue }
+            if ($usd -gt $TOPE_FIJO + 0.01) { $base1.estado = 'error_tope'; $base1.usd = $usd; Linea $base1; "  ERROR: iba a entrar con {0:0.00} USD y el tope es {1} USD; no compra" -f $usd, $TOPE_FIJO; continue }
             $lam = [string][int64]($usd / $su * 1e9)
             $q1 = Cotizar $WSOL $r.token $lam ([int]($Tolerancia * 100))
             if (-not $q1) { $base1.estado = 'sin_cotizacion'; Linea $base1; continue }

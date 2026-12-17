@@ -40,11 +40,24 @@ jobs:
           git -C datos config user.email "kaiser-bot@users.noreply.github.com"
 
       - name: Medir y renovar la lista
-        # 16/12: SIN Helius a proposito: usa el RPC publico para que la medicion nunca deje al radar sin cupo
+        # 16/12: SIN Helius a proposito (RPC publico). EL RADAR PRIMERO: cada 5 min baja los datos del radar y, si empeora, frena la medicion
+        # y queda frenada (datos/listas/lista_freno.json) hasta que alguien borre ese archivo. Un solo ciclo, y solo mide: no cambia la lista.
         run: |
-          extra=""; case "${{ github.event.inputs.todo }}" in si|true) extra="-Todo";; esac
-          pwsh -File tools/kaiser_lista_viva.ps1 -Carpeta datos/listas -MaxMin 240 -TopeDia 40000 $extra 2>&1 | grep --line-buffered -v -i "api-key"
-
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/datos_key -o IdentitiesOnly=yes"
+          if [ -f datos/listas/lista_freno.json ]; then echo "Medicion FRENADA: $(cat datos/listas/lista_freno.json)"; exit 0; fi
+          ip=$(curl -s -m 8 https://checkip.amazonaws.com | tr -d '\r\n ' | sha256sum | cut -c1-12 | tr a-f A-F)
+          desde=$(date '+%Y-%m-%d %H:%M:%S'); base=$(pwsh -NoProfile -Command "[int](Get-Content datos/registros/kaiser_radar_estado.json -Raw | ConvertFrom-Json).lecturas_mal")
+          freno() { pwsh -NoProfile -File tools/kaiser_radar_freno.ps1 -Carpeta "$1" -Desde "$desde" -MalBase "$base" -MiIp "$ip"; }
+          r=$(freno datos/registros); echo "Radar al empezar: $r"
+          if [ "$r" != ok ]; then echo "No arranco: el radar no esta bien."; exit 0; fi
+          git clone -q --depth 1 git@github.com:${{ github.repository_owner }}/kaiser-datos.git radar
+          ( while sleep 300; do git -C radar fetch -q --depth 1 origin main && git -C radar reset -q --hard FETCH_HEAD; r=$(freno radar/registros); echo "$(date '+%H:%M') radar: $r"
+              if [ "$r" != ok ]; then echo "$r ($(date '+%Y-%m-%d %H:%M'))" > "$RUNNER_TEMP/freno"; break; fi; done ) &
+          vigila=$!
+          pwsh -File tools/kaiser_lista_viva.ps1 -Carpeta datos/listas -MaxMin 240 -TopeDia 40000 -Freno "$RUNNER_TEMP/freno" -UnCiclo 1797480047 -SoloMedir 2>&1 | tee salida.txt
+          kill $vigila 2>/dev/null || true
+          [ -f "$RUNNER_TEMP/freno" ] && cp "$RUNNER_TEMP/freno" datos/listas/lista_freno.json
+          echo "Medicion de billeteras ($(date '+%d/%m %H:%M')): $(grep -E 'INCOMPLETO|PROPUESTA|TERMINADO' salida.txt | tail -1)" > datos/listas/lista_progreso.txt; cat datos/listas/lista_progreso.txt
       - name: Guardar
         if: always()
         run: |

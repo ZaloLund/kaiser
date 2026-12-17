@@ -9,7 +9,7 @@
 # Diario: mide la lista actual + kolscan. Domingo (o -Todo): mide tambien las 518 del server.
 # Archivos (en -Carpeta, repo privado): candidatas_kolscan.json, billeteras_pnl.csv, billeteras_vivas.csv (formato del radar),
 # lista_cambios.csv (quien entro y quien salio, con sus numeros).
-param([string]$Carpeta = '', [int]$Max = 100, [switch]$Todo, [int]$MaxTx = 150, [switch]$Helius, [switch]$SinKolscan, [double]$MaxMin = 0, [double]$CicloHoras = 20, [int]$TopeDia = 0)   # 16/12: tope de pedidos por dia (lista_uso.json); «sin_medir» no entra ni sale
+param([string]$Carpeta = '', [int]$Max = 100, [switch]$Todo, [int]$MaxTx = 150, [switch]$Helius, [switch]$SinKolscan, [double]$MaxMin = 0, [double]$CicloHoras = 20, [int]$TopeDia = 0, [string]$Freno = '', [int64]$UnCiclo = 0, [switch]$SoloMedir)   # 16/12: tope de pedidos por dia (lista_uso.json); «sin_medir» no entra ni sale
 # 15/12: POR TANDAS. Medir todas no entra en las 5 h de la nube (7 corridas cortadas sin guardar nada). Un CICLO (lista_ciclo.json)
 # fija las candidatas; cada billetera medida queda en billeteras_pnl_parcial.csv y la corrida siguiente sigue donde quedo. La lista viva
 # cambia solo cuando el ciclo esta completo. No arranca un ciclo nuevo hasta -CicloHoras despues del inicio del anterior (salvo -Todo).
@@ -23,8 +23,11 @@ function Json($f) { if (Test-Path $f) { @((Get-Content $f -Raw -Encoding UTF8 | 
 $fCiclo = Join-Path $Carpeta 'lista_ciclo.json'; $fParc = Join-Path $Carpeta 'billeteras_pnl_parcial.csv'; $fCand = Join-Path $Carpeta 'candidatas_hoy.json'
 $ciclo = if (Test-Path $fCiclo) { Get-Content $fCiclo -Raw | ConvertFrom-Json } else { $null }
 $ahoraU = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+# 16/12 (Z): -UnCiclo <unix>: un solo ciclo, el que empiece despues de esa hora; cuando se completa no arranca otro. -SoloMedir: no toca la lista
+# del radar; deja la propuesta en billeteras_propuestas.csv para que Zalo la vea.
+if ($UnCiclo -and $ciclo -and $ciclo.completo -and [int64]$ciclo.inicio -ge $UnCiclo) { "CICLO PEDIDO TERMINADO: no se mide mas hasta que alguien lo pida"; return }
 $sigueCiclo = $ciclo -and -not $ciclo.completo -and (Test-Path $fCand)
-if ($ciclo -and $ciclo.completo -and -not $Todo -and $ahoraU - [int64]$ciclo.inicio -lt $CicloHoras * 3600) { "el ciclo ya esta completo; el proximo arranca a las {0} h del inicio del anterior" -f $CicloHoras; return }
+if (-not $UnCiclo -and $ciclo -and $ciclo.completo -and -not $Todo -and $ahoraU - [int64]$ciclo.inicio -lt $CicloHoras * 3600) { "el ciclo ya esta completo; el proximo arranca a las {0} h del inicio del anterior" -f $CicloHoras; return }
 $viva = if (Test-Path $fViva) { @(Import-Csv $fViva) } else { @() }
 if ($sigueCiclo) { "sigue el ciclo empezado el $($ciclo.fecha)" } else {
 # --- 1) candidatas de kolscan (pagina publica) ---
@@ -49,7 +52,7 @@ if (Test-Path $fParc) { Move-Item $fParc (Join-Path $Carpeta 'billeteras_pnl_par
 $ciclo = [pscustomobject]@{ inicio = $ahoraU; fecha = (Get-Date).ToString('yyyy-MM-dd HH:mm', $inv); candidatas = $cand.Count; completo = $false }
 $ciclo | ConvertTo-Json | Set-Content $fCiclo -Encoding UTF8 }
 "midiendo {0} candidatas (lista actual {1})..." -f $ciclo.candidatas, $viva.Count
-$arg = @{ Lista = $fCand; DirSalida = $Carpeta; MaxTx = $MaxTx; Parcial = $fParc; MaxMin = $MaxMin; TopeDia = $TopeDia; Uso = (Join-Path $Carpeta 'lista_uso.json') }; if ($Helius) { $arg.Helius = $true }
+$arg = @{ Lista = $fCand; DirSalida = $Carpeta; MaxTx = $MaxTx; Parcial = $fParc; MaxMin = $MaxMin; TopeDia = $TopeDia; Uso = (Join-Path $Carpeta 'lista_uso.json'); Freno = $Freno }; if ($Helius) { $arg.Helius = $true }
 $sal1 = @(& (Join-Path $PSScriptRoot 'kaiser_billeteras_pnl.ps1') @arg); $sal1
 if (@($sal1 | Where-Object { "$_" -like 'INCOMPLETO*' }).Count -or -not @($sal1 | Where-Object { "$_" -like 'Listo:*' }).Count) { return }
 # --- 3) quien entra, quien sigue, quien sale ---
@@ -60,6 +63,11 @@ $elegidas = @(foreach ($k in $pnl.Keys) { $x = $pnl[$k]
     if ($antes.ContainsKey($k) -and $x.estado -in 'sin_medir', 'ruido') { $x; continue }   # no se pudo medir: se queda como estaba
     $sigue = $antes.ContainsKey($k) -and [double]$x.sol_total -gt 0 -and [int]$x.tokens -ge 4 -and $x.hold_mediana_min -ne '' -and [double]$x.hold_mediana_min -ge 2
     if ($entra -or $sigue) { $x } }) | Sort-Object { -[Math]::Min([double]$_.sol_mitad1, [double]$_.sol_mitad2) } | Select-Object -First $Max
+if ($SoloMedir) { $nm = @($pnl.Values | Where-Object { $_.estado -eq 'medida' })
+    Set-Content (Join-Path $Carpeta 'billeteras_propuestas.csv') '"nombre","billetera","tokens","sol_total","sol_mitad1","sol_mitad2","hold_mediana_min"' -Encoding UTF8
+    if (@($elegidas).Count) { $elegidas | Select-Object nombre, billetera, tokens, sol_total, sol_mitad1, sol_mitad2, hold_mediana_min | Export-Csv (Join-Path $Carpeta 'billeteras_propuestas.csv') -NoTypeInformation -Encoding UTF8 }
+    $ciclo.completo = $true; $ciclo | ConvertTo-Json | Set-Content $fCiclo -Encoding UTF8
+    "PROPUESTA: {0} billeteras pasan de {1} medidas ({2} candidatas). La lista del radar NO cambio: decide Zalo." -f @($elegidas).Count, $nm.Count, $pnl.Count; return }
 $hoy = (Get-Date).ToString('yyyy-MM-dd HH:mm')
 if (-not (Test-Path $fCamb)) { Add-Content $fCamb 'fecha,cambio,nombre,billetera,tokens,sol_total,sol_mitad1,sol_mitad2,hold_mediana_min' -Encoding UTF8 }
 $ahora = @{}; foreach ($x in $elegidas) { $ahora[$x.billetera] = 1 }

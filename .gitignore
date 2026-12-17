@@ -7,6 +7,8 @@
 !tools/
 !tools/kaiser_radar.ps1
 !tools/kaiser_radar_alerta.ps1
+!tools/kaiser_radar_freno.ps1
+!tools/prueba_tope.ps1
 !tools/kaiser_copia.ps1
 !tools/kaiser_resumen.ps1
 !tools/kaiser_ranking.ps1
@@ -32,6 +34,7 @@
 !.github/workflows/
 !.github/workflows/kaiser.yml
 !.github/workflows/lista.yml
+!.github/workflows/pruebas.yml
 !.github/workflows/resumen.yml
 !.github/workflows/vigia.yml
 !.github/workflows/mantenimiento.yml

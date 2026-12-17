@@ -15,7 +15,7 @@ if (-not $Billeteras) { $Billeteras = Join-Path $base 'datos\billeteras_activas.
 $fo = Join-Path $regDir 'kaiser_radar.csv'
 if (-not (Test-Path $fo)) { Add-Content $fo 'hora_vista,hora_tx,demora_s,nombre,billetera,tipo,token,sol,tokens,precio_sol,firma' -Encoding UTF8 }
 $WSOL = 'So11111111111111111111111111111111111111112'
-$ESTABLES = @('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCdhcBSwNYb')
+$ESTABLES = @('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB')
 
 # Clave de Helius (sin imprimirla nunca)
 $clave = "$env:HELIUS_API_KEY".Trim()
@@ -57,8 +57,9 @@ function AhoraU { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 $fEstR = Join-Path $regDir 'kaiser_radar_estado.json'
 $rad = @{ t_oye = (AhoraU); t_lee = (AhoraU); fallas = 0; ok = 0; mal = 0; t_swap = 0; version = 0; tPrueba = (AhoraU) }
 if (Test-Path $fEstR) { try { $je = Get-Content $fEstR -Raw | ConvertFrom-Json; $rad.t_oye = [int64]$je.t_oye; $rad.t_lee = [int64]$je.t_lee; $rad.fallas = [int]$je.fallas; $rad.t_swap = [int64]$je.t_swap } catch {} }
+$miIp = ''; try { $ipx = "$(Invoke-RestMethod 'https://checkip.amazonaws.com' -TimeoutSec 8)".Trim(); $miIp = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($ipx))).Replace('-', '').Substring(0, 12) } catch {}   # huella de la IP: la medicion se frena si sale por la misma
 function GuardarEstado { [ordered]@{ hora = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $inv); t_oye = $rad.t_oye; t_lee = $rad.t_lee; fallas = $rad.fallas; lecturas_ok = $rad.ok; lecturas_mal = $rad.mal; version_desconocida = $rad.version; t_swap = $rad.t_swap
-        fuente = $(if ($RpcHelius -and (Get-Date) -ge $script:heliusHasta -and $uso.n -lt $TopeHeliusDia) { 'helius' } else { 'publico' }) } | ConvertTo-Json | Set-Content $fEstR -Encoding Ascii }
+        ip = $miIp; fuente = $(if ($RpcHelius -and (Get-Date) -ge $script:heliusHasta -and $uso.n -lt $TopeHeliusDia) { 'helius' } else { 'publico' }) } | ConvertTo-Json | Set-Content $fEstR -Encoding Ascii }
 
 # Lee una transaccion y dice si fue COMPRA o VENTA de un token contra SOL, desde el punto de vista de la billetera
 function Leer-Swap([string]$firma, [string]$dir) {
