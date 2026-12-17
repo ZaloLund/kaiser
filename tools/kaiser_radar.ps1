@@ -38,6 +38,7 @@ function Pedir([string]$metodo, $params) {
         try {
             if ($url -eq $RpcHelius) { $uso.n++ }
             $r = Invoke-RestMethod $url -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 15
+            if ($r.error -and $r.error.code -eq -32015) { $rad.version++; $script:noReintentar = $true }   # 16/12: formato de transaccion mas nuevo que el que pedimos (paso con la version 1: se perdian compras sin avisar)
             return $r.result
         } catch {
             if ($url -eq $RpcHelius -and "$($_.ErrorDetails.Message)" -match 'max usage') {
@@ -54,16 +55,16 @@ function Pedir([string]$metodo, $params) {
 # solo otra lectura buena lo arregla. kaiser_radar_alerta.ps1 avisa si pasan 2 h. Asi «no hubo compras» no se confunde con «no pude leer».
 function AhoraU { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 $fEstR = Join-Path $regDir 'kaiser_radar_estado.json'
-$rad = @{ t_oye = (AhoraU); t_lee = (AhoraU); fallas = 0; ok = 0; mal = 0; t_swap = 0; tPrueba = (AhoraU) }
+$rad = @{ t_oye = (AhoraU); t_lee = (AhoraU); fallas = 0; ok = 0; mal = 0; t_swap = 0; version = 0; tPrueba = (AhoraU) }
 if (Test-Path $fEstR) { try { $je = Get-Content $fEstR -Raw | ConvertFrom-Json; $rad.t_oye = [int64]$je.t_oye; $rad.t_lee = [int64]$je.t_lee; $rad.fallas = [int]$je.fallas; $rad.t_swap = [int64]$je.t_swap } catch {} }
-function GuardarEstado { [ordered]@{ hora = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $inv); t_oye = $rad.t_oye; t_lee = $rad.t_lee; fallas = $rad.fallas; lecturas_ok = $rad.ok; lecturas_mal = $rad.mal; t_swap = $rad.t_swap
+function GuardarEstado { [ordered]@{ hora = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $inv); t_oye = $rad.t_oye; t_lee = $rad.t_lee; fallas = $rad.fallas; lecturas_ok = $rad.ok; lecturas_mal = $rad.mal; version_desconocida = $rad.version; t_swap = $rad.t_swap
         fuente = $(if ($RpcHelius -and (Get-Date) -ge $script:heliusHasta -and $uso.n -lt $TopeHeliusDia) { 'helius' } else { 'publico' }) } | ConvertTo-Json | Set-Content $fEstR -Encoding Ascii }
 
 # Lee una transaccion y dice si fue COMPRA o VENTA de un token contra SOL, desde el punto de vista de la billetera
 function Leer-Swap([string]$firma, [string]$dir) {
-    $tx = $null
-    for ($k = 0; $k -lt 4 -and -not $tx; $k++) {   # recien confirmada puede tardar un poquito en estar disponible
-        $tx = Pedir 'getTransaction' @($firma, @{ encoding = 'jsonParsed'; maxSupportedTransactionVersion = 0; commitment = 'confirmed' })
+    $tx = $null; $script:noReintentar = $false
+    for ($k = 0; $k -lt 4 -and -not $tx -and -not $script:noReintentar; $k++) {   # recien confirmada puede tardar un poquito en estar disponible
+        $tx = Pedir 'getTransaction' @($firma, @{ encoding = 'jsonParsed'; maxSupportedTransactionVersion = 1; commitment = 'confirmed' })
         if (-not $tx) { Start-Sleep -Milliseconds 600 }
     }
     if ($tx) { $rad.ok++; $rad.fallas = 0; $rad.t_lee = AhoraU } else { $rad.mal++; $rad.fallas++ }

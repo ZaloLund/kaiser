@@ -9,7 +9,7 @@
 #   (si vende en segundos, copiarla con ~2 s de atraso no sirve). Tambien se mira solo sus compras de 1+ SOL.
 # Salida: datos\billeteras_pnl.csv (todas, con numeros) y datos\billeteras_nuevas.csv (las que pasan, formato del radar).
 # Uso: kaiser_billeteras_pnl.ps1 [-Dias 7] [-MaxTx 250] [-Solo <dir1,dir2>]
-param([int]$Dias = 7, [int]$MaxTx = 250, [string]$Rpc = 'https://api.mainnet-beta.solana.com', [string]$Solo = '', [switch]$Helius, [int]$PausaMs = 120, [string]$Lista = '', [string]$Sufijo = '', [string]$DirSalida = '',
+param([int]$Dias = 7, [int]$MaxTx = 250, [string]$Rpc = 'https://api.mainnet-beta.solana.com', [string]$Solo = '', [switch]$Helius, [int]$PausaMs = 0, [string]$Lista = '', [string]$Sufijo = '', [string]$DirSalida = '',
     [string]$Parcial = '', [double]$MaxMin = 0, [int]$MaxLeer = 450, [int]$SinFirmaCorte = 80, [int]$TopeDia = 0, [string]$Uso = '', [int]$MaxIntentos = 3, [string]$Detalle = '')
 # 16/12 (la corrida del 15/12 agoto el cupo de Helius y anoto ceros falsos). Ahora: 1) -MaxTx cuenta transacciones FIRMADAS por la billetera, no
 # el ruido que otros le mandan (lee hasta -MaxLeer; si las primeras -SinFirmaCorte no tienen ninguna firmada, corta: «ruido», no se puede medir). 2) Si falla
@@ -23,6 +23,7 @@ $WSOL = 'So11111111111111111111111111111111111111112'
 # -Helius: usa el RPC normal de Helius (1 credito por pedido, gratis; el publico corta con 429). La clave NUNCA se imprime.
 if ($Helius) { $c = "$env:HELIUS_API_KEY".Trim(); $fk = Join-Path "$(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME })" '.kaiser\helius_key.txt'; if (-not $c -and (Test-Path $fk)) { $c = (Get-Content $fk -Raw).Trim() }
     if (-not $c) { throw 'falta la clave de Helius' }; $Rpc = 'https://mainnet.helius-rpc.com/?api-key=' + $c; Remove-Variable c }
+if (-not $PausaMs) { $PausaMs = if ($Helius) { 120 } else { 900 } }   # 16/12: el RPC publico aguanta ~1 pedido por segundo; mas rapido contesta 429
 $pedidos = 0
 $ESTABLES = @('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB')
 $desde = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $Dias * 86400
@@ -65,7 +66,7 @@ foreach ($w in $todas) {
             if ($s.err -or $s.blockTime -lt $desde) { continue }
             if ($firmadas -ge $MaxTx -or $leidas -ge $MaxLeer) { $sigo = $false; break }
             if ($leidas -ge $SinFirmaCorte -and -not $firmadas) { $ruido = $true; $sigo = $false; break }
-            $t = Rpc 'getTransaction' @($s.signature, @{ encoding = 'jsonParsed'; maxSupportedTransactionVersion = 0 }); if ($fallo) { $mal = $true; break }
+            $t = Rpc 'getTransaction' @($s.signature, @{ encoding = 'jsonParsed'; maxSupportedTransactionVersion = 1 }); if ($fallo) { $mal = $true; break }
             $leidas++; if (-not $t -or -not $t.meta) { $nulas++; continue }
             $keys = @($t.transaction.message.accountKeys); $i = -1
             for ($k = 0; $k -lt $keys.Count; $k++) { if ($keys[$k].pubkey -eq $dir) { $i = $k; break } }
