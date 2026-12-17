@@ -85,6 +85,18 @@ if (Test-Path $fEstado) {
     foreach ($x in $est.abiertas) { foreach ($k in "sin_ruta_n", "t_sin_ruta", "t_ok") { if (-not $x.PSObject.Properties[$k]) { $x | Add-Member -NotePropertyName $k -NotePropertyValue 0 } } }
     if ($j.billeteras) { foreach ($p in $j.billeteras.PSObject.Properties) { $est.billeteras[$p.Name] = @{ n = [int]$p.Value.n; usd = [double]$p.Value.usd } } }
 }
+# 16/12 (OK de Zalo): las billeteras de kaiser_real_desbloqueo.json (billetera -> fecha) cuentan para «billetera_mala» solo las copias con
+# ENTRADA desde esa fecha. Se recalcula del libro en cada arranque; el libro no se toca. La regla (5+ cerradas y neto negativo) es la misma.
+$fDes = Join-Path $reg 'kaiser_real_desbloqueo.json'
+if (Test-Path $fDes) {
+    $cer = @(LeerCsv $fOut | Where-Object estado -eq 'cerrada')
+    foreach ($x in @((Get-Content $fDes -Raw | ConvertFrom-Json).billeteras | Where-Object { $_.billetera })) {
+        $dsd = if ($x.desde -is [datetime]) { $x.desde.ToString('yyyy-MM-dd HH:mm:ss', $inv) } else { [string]$x.desde }
+        $g = @($cer | Where-Object { $_.billetera -eq $x.billetera -and $_.hora_entrada -ge $dsd } | ForEach-Object { [double]::Parse($_.resultado_usd, $inv) })
+        $est.billeteras[$x.billetera] = @{ n = $g.Count; usd = [double](($g | Measure-Object -Sum).Sum) }
+        "  {0}: cuenta desde {1} -> {2} cerradas, {3:+0.00;-0.00;0.00} $" -f $x.nombre, $dsd, $g.Count, $est.billeteras[$x.billetera].usd
+    }
+}
 function Guardar { $est | ConvertTo-Json -Depth 5 | Set-Content $fEstado -Encoding UTF8 }
 function Cerrar($p, [string]$motivo, [double]$tAviso, $qAviso) {
     # Vende al precio de la cotizacion del momento del aviso (en vivo). Con -Aterrizaje > 0 espera y vuelve a cotizar.

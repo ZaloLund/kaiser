@@ -28,16 +28,23 @@ $fUso = Join-Path $regDir 'helius_uso.json'
 $uso = @{ fecha = (Get-Date).ToString('yyyy-MM-dd'); n = 0 }
 if (Test-Path $fUso) { try { $u = Get-Content $fUso -Raw | ConvertFrom-Json; if ($u.fecha -eq $uso.fecha) { $uso.n = [int]$u.n } } catch {} }
 
+# 16/12: si Helius dice «max usage reached» (cupo del mes agotado), se lee con el RPC publico y se vuelve a probar Helius cada 60 min.
+$script:heliusHasta = [datetime]::MinValue
 function Pedir([string]$metodo, $params) {
     $body = @{ jsonrpc = '2.0'; id = 1; method = $metodo; params = $params } | ConvertTo-Json -Depth 6 -Compress
     $hoy = (Get-Date).ToString('yyyy-MM-dd'); if ($uso.fecha -ne $hoy) { $uso.fecha = $hoy; $uso.n = 0 }
-    $url = if ($RpcHelius -and $uso.n -lt $TopeHeliusDia) { $RpcHelius } else { $RpcPublico }
+    $url = if ($RpcHelius -and $uso.n -lt $TopeHeliusDia -and (Get-Date) -ge $script:heliusHasta) { $RpcHelius } else { $RpcPublico }
     for ($k = 0; $k -lt 4; $k++) {
         try {
             if ($url -eq $RpcHelius) { $uso.n++ }
             $r = Invoke-RestMethod $url -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 15
             return $r.result
-        } catch { Start-Sleep -Milliseconds (700 * ($k + 1)) }   # 429 = limite; el mensaje de error no se imprime (podria tener la clave)
+        } catch {
+            if ($url -eq $RpcHelius -and "$($_.ErrorDetails.Message)" -match 'max usage') {
+                $script:heliusHasta = (Get-Date).AddMinutes(60); $url = $RpcPublico
+                Write-Host "$(Get-Date -Format 'h:mm:ss tt')  Helius sin cupo: leo con el RPC publico (pruebo Helius de nuevo en 60 min)"; continue
+            }
+            Start-Sleep -Milliseconds (700 * ($k + 1)) }   # 429 = limite; el mensaje de error no se imprime (podria tener la clave)
     }
     $null
 }
