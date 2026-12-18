@@ -10,7 +10,10 @@
 # Salida: datos\billeteras_pnl.csv (todas, con numeros) y datos\billeteras_nuevas.csv (las que pasan, formato del radar).
 # Uso: kaiser_billeteras_pnl.ps1 [-Dias 7] [-MaxTx 250] [-Solo <dir1,dir2>]
 param([int]$Dias = 7, [int]$MaxTx = 250, [string]$Rpc = 'https://api.mainnet-beta.solana.com', [string]$Solo = '', [switch]$Helius, [int]$PausaMs = 0, [string]$Lista = '', [string]$Sufijo = '', [string]$DirSalida = '',
-    [string]$Parcial = '', [double]$MaxMin = 0, [int]$MaxLeer = 450, [int]$SinFirmaCorte = 80, [int]$TopeDia = 0, [string]$Uso = '', [int]$MaxIntentos = 3, [string]$Detalle = '', [string]$Freno = '')
+    [string]$Parcial = '', [double]$MaxMin = 0, [int]$MaxLeer = 450, [int]$SinFirmaCorte = 80, [int]$TopeDia = 0, [string]$Uso = '', [int]$MaxIntentos = 3, [string]$Detalle = '', [string]$Freno = '', [string]$Actividad = '', [string]$Primero = '', [int]$MaxPaginas = 10)
+# 18/12: una billetera-robot con miles de transacciones FALLIDAS por minuto trababa la medicion para siempre (las fallidas no contaban para ningun
+# tope). Ahora lee -MaxPaginas paginas de 1000 firmas como mucho. -Actividad <csv>: primero 1 pedido por billetera; sin firmas en -Dias dias =
+# «inactiva», 1000 seguidas fallidas = «robot»: se anotan y no se miden. -Primero <kaiser_real.csv>: las que Kaiser ya copia se miden primero.
 # 16/12 (la corrida del 15/12 agoto el cupo de Helius y anoto ceros falsos). Ahora: 1) -MaxTx cuenta transacciones FIRMADAS por la billetera, no
 # el ruido que otros le mandan (lee hasta -MaxLeer; si las primeras -SinFirmaCorte no tienen ninguna firmada, corta: «ruido», no se puede medir). 2) Si falla
 # un solo pedido la billetera queda «sin_medir» (nunca en cero) y se reintenta en otra corrida, hasta -MaxIntentos. 3) -TopeDia pedidos
@@ -33,6 +36,7 @@ function Rpc([string]$metodo, $params) {
     $body = @{ jsonrpc = '2.0'; id = 1; method = $metodo; params = $params } | ConvertTo-Json -Depth 6 -Compress
     for ($k = 0; $k -lt 6; $k++) {
         if ($Freno -and (Test-Path $Freno)) { $script:parar = 'freno: ' + (Get-Content $Freno -TotalCount 1); break }   # 16/12: el radar primero (kaiser_radar_freno.ps1)
+        if ($MaxMin -gt 0 -and ((Get-Date) - $tCorrida).TotalMinutes -ge $MaxMin + 25) { $script:parar = "limite de tiempo"; break }
         if ($TopeDia -gt 0 -and $usoN + $script:pedidos -ge $TopeDia) { $script:parar = "tope de $TopeDia pedidos por dia"; break }
         try { $script:pedidos++; $r = Invoke-RestMethod $Rpc -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 20; Start-Sleep -Milliseconds $PausaMs; if ($r.error) { throw 'error del RPC' }; return $r.result }
         catch { if ("$($_.ErrorDetails.Message)" -match 'max usage') { $script:parar = 'el RPC no tiene mas cupo'; break }
@@ -51,18 +55,40 @@ if ($Parcial -and (Test-Path $Parcial)) { $enLista = @{}; foreach ($w in $todas)
     $ult = [ordered]@{}; $int = @{}; foreach ($x in (Import-Csv $Parcial)) { if ($enLista.ContainsKey($x.billetera)) { $ult[$x.billetera] = $x; $int[$x.billetera] = 1 + [int]$int[$x.billetera] } }   # vale la ultima fila de cada una
     foreach ($b in @($ult.Keys)) { $x = $ult[$b]; if ($x.estado -ne 'sin_medir' -or $int[$b] -ge $MaxIntentos) { $vistas[$b] = 1; $x.pasa = $x.pasa -eq 'True'; $filas.Add($x) } }
     Write-Host ("  retoma: {0} billeteras ya medidas en este ciclo" -f $filas.Count) }
+function Anotar($f) { $filas.Add($f); if ($Parcial) { $f | Export-Csv $Parcial -Append -NoTypeInformation -Encoding UTF8 } }
+$EXCH = '(?i)bybit|binance|coinbase|kraken|okx|foundation|exchange'
+if ($Actividad) {
+    $act = @{}; if (Test-Path $Actividad) { foreach ($x in (Import-Csv $Actividad)) { $act[$x.billetera] = $x } }
+    foreach ($w in $todas) { $dir = $w.trackedWalletAddress; if (-not $dir -or $vistas.ContainsKey($dir) -or $act.ContainsKey($dir) -or $w.name -match $EXCH) { continue }
+        $r = @(Rpc 'getSignaturesForAddress' @($dir, @{ limit = 1000 }) | ForEach-Object { $_ } | Where-Object { $_ }); if ($parar) { break }; if ($fallo) { continue }   # fallo: se vuelve a consultar en otra corrida
+        $re = @($r | Where-Object { $_.blockTime -ge $desde }); $ok = @($re | Where-Object { -not $_.err })
+        $x = [pscustomobject]@{ nombre = ($w.name -replace '[,"]', ' ').Trim(); billetera = $dir; actividad = $(if (-not $re.Count) { 'inactiva' } elseif (-not $ok.Count -and $r.Count -ge 1000) { 'robot' } elseif (-not $ok.Count) { 'inactiva' } else { 'activa' })
+            ultima = $(if ($r.Count) { [DateTimeOffset]::FromUnixTimeSeconds([long]$r[0].blockTime).ToLocalTime().ToString('yyyy-MM-dd HH:mm', $inv) } else { '' }); firmas_7d = $ok.Count; pagina_llena = $r.Count -ge 1000; consultada = (Get-Date).ToString('yyyy-MM-dd HH:mm', $inv) }
+        $act[$dir] = $x; $x | Export-Csv $Actividad -Append -NoTypeInformation -Encoding UTF8 }
+    GuardarUso
+    foreach ($w in $todas) { $dir = $w.trackedWalletAddress; if (-not $dir -or $vistas.ContainsKey($dir) -or -not $act.ContainsKey($dir) -or $act[$dir].actividad -eq 'activa') { continue }; $vistas[$dir] = 1
+        Anotar ([pscustomobject]@{ nombre = $act[$dir].nombre; billetera = $dir; estado = $act[$dir].actividad; tx_leidas = 0; tx_firmadas = 0; tope_tx = $false; tokens = ''; ganados = ''; sol_total = ''; sol_mitad1 = ''; sol_mitad2 = ''; pct_mitad1 = ''; pct_mitad2 = ''
+            tokens_mitad1 = ''; tokens_mitad2 = ''; hold_mediana_min = ''; tokens_1sol = ''; sol_1sol = ''; pasa = $false; tokens_incompletos = 0; pedidos_fallidos = 0; medida = (Get-Date).ToString('yyyy-MM-dd HH:mm', $inv) }) }
+    $cop = @{}; if ($Primero -and (Test-Path $Primero)) { foreach ($x in (Import-Csv $Primero)) { if ($x.estado -eq 'cerrada') { $cop[$x.billetera] = 1 } } }
+    $todas = @($todas | Where-Object { $cop.ContainsKey("$($_.trackedWalletAddress)") }) + @($todas | Where-Object { -not $cop.ContainsKey("$($_.trackedWalletAddress)") })
+    $faltan = @($todas | Where-Object { $_.trackedWalletAddress -and -not $vistas.ContainsKey($_.trackedWalletAddress) -and $_.name -notmatch $EXCH })
+    $lec = 0; foreach ($w in $faltan) { $z = $act[$w.trackedWalletAddress]; if ($z) { $lec += [Math]::Min($MaxLeer, [int]$z.firmas_7d) } }
+    $cA = @($act.Values | Where-Object actividad -eq 'activa').Count; $cI = @($act.Values | Where-Object actividad -eq 'inactiva').Count; $cR = @($act.Values | Where-Object actividad -eq 'robot').Count
+    Write-Host ("  actividad: {0} consultadas: {1} activas, {2} inactivas, {3} robots. Faltan medir {4} ({5} de las que Kaiser copia), hasta {6} lecturas." -f $act.Count, $cA, $cI, $cR, $faltan.Count, @($faltan | Where-Object { $cop.ContainsKey($_.trackedWalletAddress) }).Count, $lec)
+}
 foreach ($w in $todas) {
     $dir = $w.trackedWalletAddress; if (-not $dir -or $vistas.ContainsKey($dir)) { continue }; $vistas[$dir] = 1
     $nom = ($w.name -replace '[,"]', ' ').Trim(); $n++
-    if ($nom -match '(?i)bybit|binance|coinbase|kraken|okx|foundation|exchange') { continue }
+    if ($nom -match $EXCH) { continue }
     if ($parar -or ($MaxMin -gt 0 -and ((Get-Date) - $tCorrida).TotalMinutes -ge $MaxMin)) { $completo = $false; break }
     $fall0 = $script:fallidos
     # 1) transacciones de los ultimos dias, de la mas nueva a la mas vieja, hasta juntar MaxTx firmadas por ella
-    $tok = @{}; $firmadas = 0; $leidas = 0; $nulas = 0; $antes = $null; $sigo = $true; $mal = $false; $ruido = $false
+    $tok = @{}; $firmadas = 0; $leidas = 0; $nulas = 0; $antes = $null; $sigo = $true; $mal = $false; $ruido = $false; $pag = 0
     while ($sigo) {
-        $p = @{ limit = 100 }; if ($antes) { $p.before = $antes }
+        if (++$pag -gt $MaxPaginas) { if (-not $firmadas) { $ruido = $true }; break }
+        $p = @{ limit = 1000 }; if ($antes) { $p.before = $antes }
         $r = @(Rpc 'getSignaturesForAddress' @($dir, $p) | ForEach-Object { $_ } | Where-Object { $_ }); if ($fallo) { $mal = $true; break }; if (-not $r.Count) { break }
-        $antes = $r[-1].signature; if ($r[-1].blockTime -lt $desde -or $r.Count -lt 100) { $sigo = $false }
+        $antes = $r[-1].signature; if ($r[-1].blockTime -lt $desde -or $r.Count -lt 1000) { $sigo = $false }
         foreach ($s in $r) {
             if ($s.err -or $s.blockTime -lt $desde) { continue }
             if ($firmadas -ge $MaxTx -or $leidas -ge $MaxLeer) { $sigo = $false; break }
@@ -86,7 +112,7 @@ foreach ($w in $todas) {
         }
         if ($mal) { break }
     }
-    $lleno = $firmadas -ge $MaxTx -or $leidas -ge $MaxLeer
+    $lleno = $firmadas -ge $MaxTx -or $leidas -ge $MaxLeer -or $pag -gt $MaxPaginas
     if ($mal -and $parar) { $completo = $false; break }   # se corto por cupo o tope: esta billetera ni se anota, se mide otro dia
     $estado = if ($mal -or ($leidas -and $nulas -gt 0.1 * $leidas)) { 'sin_medir' } elseif ($ruido) { 'ruido' } elseif (-not $firmadas) { 'sin_firmas' } else { 'medida' }
     if ($estado -eq 'sin_medir') { $tok = @{} }

@@ -6,7 +6,7 @@
 #  lectura o tiene fallas seguidas; no da senales hace -MaxViejoMin min; o la medicion sale por la misma IP que el radar.
 param([Parameter(Mandatory)][string]$Carpeta, [switch]$Base, [string]$BaseJson = '', [string]$Desde = '', [string]$Ahora = '',
     [int]$MalBase = 0, [string]$MiIp = '', [string[]]$Excluir = @(), [double]$MaxDemora = 10, [int]$VentanaMin = 30, [int]$BaseMin = 120,
-    [int]$MinTardias = 5, [double]$MaxSubeMed = 3, [int]$MaxViejoMin = 45, [switch]$SinEstado)
+    [int]$MinTardias = 5, [double]$MaxSubeMed = 3, [int]$MaxViejoMin = 45, [int]$MinMediana = 10, [switch]$SinEstado)
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
 $tAhora = if ($Ahora) { [datetime]::ParseExact($Ahora, 'yyyy-MM-dd HH:mm:ss', $inv) } else { Get-Date }
 function Tramo([datetime]$a, [datetime]$b) {
@@ -30,6 +30,6 @@ if ($BaseJson) { $b = Get-Content $BaseJson -Raw | ConvertFrom-Json
     $ini = $tAhora.AddMinutes(-$VentanaMin); if ($Desde) { $d0 = [datetime]::ParseExact($Desde, 'yyyy-MM-dd HH:mm:ss', $inv); if ($d0 -gt $ini) { $ini = $d0 } }
     $v = Tramo $ini $tAhora; $info = "tardias {0} de {1} ({2:0.0}%, base {3:0.0}%), mediana {4} s (base {5}); aparte {6} con {7} tardias" -f $v.tardias, $v.n, (100 * $v.parte), (100 * [double]$b.parte), $v.mediana, $b.mediana, $v.aparte_n, $v.aparte_tardias
     if ($v.tardias -ge $MinTardias -and $v.parte -gt 2 * [double]$b.parte) { "FRENO: llegan tarde mas del doble que antes: $info"; return }
-    if ($v.n -and [double]$v.mediana -gt [double]$b.mediana + $MaxSubeMed) { "FRENO: la demora tipica subio mas de $MaxSubeMed s: $info"; return }
+    if ($v.n -ge $MinMediana -and [double]$v.mediana -gt [double]$b.mediana + $MaxSubeMed) { "FRENO: la demora tipica subio mas de $MaxSubeMed s: $info"; return }
     "ok: $info"; return }
 'ok'
