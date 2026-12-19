@@ -49,8 +49,8 @@ jobs:
           L=datos/listas; if [ -f $L/lista_freno.json ]; then echo "Medicion FRENADA: $(cat $L/lista_freno.json)"; exit 0; fi
           ip=$(curl -s -m 8 https://checkip.amazonaws.com | tr -d '\r\n ' | sha256sum | cut -c1-12 | tr a-f A-F)
           exc=$(pwsh -NoProfile -Command "if (Test-Path $L/freno_config.json) { (Get-Content $L/freno_config.json -Raw | ConvertFrom-Json).excluir -join ',' }")
-          desde=$(date '+%Y-%m-%d %H:%M:%S'); base=$(pwsh -NoProfile -Command "[int](Get-Content datos/registros/kaiser_radar_estado.json -Raw | ConvertFrom-Json).lecturas_mal")
-          freno() { pwsh -NoProfile -Command "& tools/kaiser_radar_freno.ps1 -Carpeta '$1' -MalBase $base -MiIp '$ip' -Excluir @('${exc//,/\',\'}') $2"; }
+          desde=$(date '+%Y-%m-%d %H:%M:%S')
+          freno() { pwsh -NoProfile -Command "& tools/kaiser_radar_freno.ps1 -Carpeta '$1' -LectPrev '$RUNNER_TEMP/lecturas.json' -MiIp '$ip' -Excluir @('${exc//,/\',\'}') $2"; }
           r=$(freno datos/registros); echo "Radar al empezar: $r"
           if [ "${r%%:*}" != ok ]; then echo "No arranco: el radar no esta bien."; exit 0; fi
           freno datos/registros "-Base" > $L/freno_base.json; echo "Base del radar (2 h previas, sin las excluidas): $(cat $L/freno_base.json)"

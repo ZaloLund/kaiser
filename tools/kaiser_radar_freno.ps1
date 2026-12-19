@@ -5,7 +5,7 @@
 #  Frena si: la parte tardia es mas del doble de la base y hay -MinTardias o mas; la mediana sube mas de -MaxSubeMed s; el radar pierde una
 #  lectura o tiene fallas seguidas; no da senales hace -MaxViejoMin min; o la medicion sale por la misma IP que el radar.
 param([Parameter(Mandatory)][string]$Carpeta, [switch]$Base, [string]$BaseJson = '', [string]$Desde = '', [string]$Ahora = '',
-    [int]$MalBase = 0, [string]$MiIp = '', [string[]]$Excluir = @(), [double]$MaxDemora = 10, [int]$VentanaMin = 30, [int]$BaseMin = 120,
+    [string]$LectPrev = '', [int]$MaxPerdidas = 3, [double]$MaxPerdidasPct = 1, [string]$MiIp = '', [string[]]$Excluir = @(), [double]$MaxDemora = 10, [int]$VentanaMin = 30, [int]$BaseMin = 120,
     [int]$MinTardias = 5, [double]$MaxSubeMed = 3, [int]$MaxViejoMin = 45, [int]$MinMediana = 10, [switch]$SinEstado)
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
 $tAhora = if ($Ahora) { [datetime]::ParseExact($Ahora, 'yyyy-MM-dd HH:mm:ss', $inv) } else { Get-Date }
@@ -23,8 +23,13 @@ if (-not $SinEstado) { $f = Join-Path $Carpeta 'kaiser_radar_estado.json'
     if (-not (Test-Path $f)) { 'FRENO: el radar no tiene estado'; return }
     $e = Get-Content $f -Raw | ConvertFrom-Json; $viejo = ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$e.t_oye) / 60
     if ($viejo -ge $MaxViejoMin) { 'FRENO: el radar no da senales hace {0:0} min' -f $viejo; return }
-    if ([int]$e.fallas -gt 0) { "FRENO: el radar lleva $($e.fallas) lecturas fallidas seguidas"; return }
-    $mal = [int]$e.lecturas_mal; if ($mal -gt $MalBase) { "FRENO: el radar perdio $mal lecturas (antes $MalBase)"; return }   # vuelve a 0 en cada corrida del radar
+    if ([int]$e.fallas -ge $MaxPerdidas) { "FRENO: el radar lleva $($e.fallas) lecturas fallidas seguidas"; return }
+    # 18/12 (Z): lecturas perdidas DESDE el control anterior (-LectPrev guarda los contadores): frena con 3 o mas, o con mas del 1 %. Una sola no
+    # frena nunca (con pocas lecturas, 1 ya pasa del 1 %). Los contadores vuelven a 0 en cada corrida del radar.
+    if ($LectPrev) { $ok1 = [int]$e.lecturas_ok; $mal1 = [int]$e.lecturas_mal; $a = if (Test-Path $LectPrev) { Get-Content $LectPrev -Raw | ConvertFrom-Json } else { [pscustomobject]@{ ok = $ok1; mal = $mal1 } }
+        $dOk = $ok1 - [int]$a.ok; $dMal = $mal1 - [int]$a.mal; if ($dOk -lt 0 -or $dMal -lt 0) { $dOk = $ok1; $dMal = $mal1 }
+        @{ ok = $ok1; mal = $mal1 } | ConvertTo-Json -Compress | Set-Content $LectPrev -Encoding Ascii
+        if ($dMal -ge $MaxPerdidas -or ($dMal -ge 2 -and 100 * $dMal / ($dOk + $dMal) -gt $MaxPerdidasPct)) { "FRENO: el radar perdio $dMal de $($dOk + $dMal) lecturas desde el control anterior"; return } }
     if ($MiIp -and "$($e.ip)" -eq $MiIp) { 'FRENO: la medicion sale por la misma IP que el radar'; return } }
 if ($BaseJson) { $b = Get-Content $BaseJson -Raw | ConvertFrom-Json
     $ini = $tAhora.AddMinutes(-$VentanaMin); if ($Desde) { $d0 = [datetime]::ParseExact($Desde, 'yyyy-MM-dd HH:mm:ss', $inv); if ($d0 -gt $ini) { $ini = $d0 } }
