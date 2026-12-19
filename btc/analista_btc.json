@@ -1,10 +1,10 @@
 {
-  "hora_utc": "2026-12-19T17:42:00Z",
+  "hora_utc": "2026-12-19T17:57:00Z",
   "btc": 47159.99,
   "sugerencia": "esperar",
   "confianza": 50,
   "puntaje": -0.5,
-  "ventana_inicio_utc": "2026-12-19T17:30:00Z",
+  "ventana_inicio_utc": "2026-12-19T17:45:00Z",
   "ventana_apertura": 47159.99,
   "dist_apertura_pct": 0.0,
   "min_en_ventana": 12.0,
