@@ -12,7 +12,9 @@
 #   J rebote+zona (9/12) la senal de D, pero solo si en la zona aparecen compradores: mecha larga abajo o velas rojas que se achican
 #   K FVG        (18/12, pedido de Z) token de 24 h+ con liq >= $30k: hueco alcista en velas de 5 min y PRIMER regreso al borde de arriba
 #                dentro de 4 h. Stop bajo el hueco (8 a 35 %), objetivo 2 x stop, maximo 12 h. Reglas y prueba: kaiser_fvg.ps1, prueba_fvg.ps1
-#   E control    token al AZAR del mismo universo (liq >= $5k), ~1 cada 30 min, siempre $4 aunque no tenga banca: para saber si las senales le ganan a la suerte
+#   E comparacion (no es una estrategia) token al AZAR del mismo universo (liq >= $5k), ~1 cada 2 h (18/12; antes 30 min), siempre $4 aunque no tenga banca: para saber si las senales le ganan a la suerte
+#   parejas      (18/12) cada compra de una estrategia abre a la vez un token al azar de la misma liquidez y edad, con la misma salida:
+#                trader_parejas.csv, aparte, sin banca. Reglas del juicio: kaiser_parejas.ps1
 # Antes de comprar: RugCheck (sin mint/freeze, sin riesgos «danger», top 10 <= 30 %). Compra $4 con cotizacion REAL de
 # Jupiter al momento de la senal (atraso medido) y vende con cotizaciones reales de venta (TP/SL/tiempo por estrategia).
 # Universo: tokens recientes de DexScreener (perfiles y boosts), los del radar de narrativa y los que compran las billeteras.
@@ -82,13 +84,14 @@ function Seguro([string]$m) {
     $rc[$m] = @{ t = (AhoraS); ok = $ok }; $ok
 }
 # --- estado ---
-$est = @{ bancas = @{}; abiertas = @(); vistos = @{} }
+$est = @{ bancas = @{}; abiertas = @(); vistos = @{}; parejas = @() }
 foreach ($k in $REGLAS.Keys) { $est.bancas[$k] = $Banca }
 if (Test-Path $fEst) {
     $j = Get-Content $fEst -Raw | ConvertFrom-Json
     foreach ($p in $j.bancas.PSObject.Properties) { $est.bancas[$p.Name] = [double]$p.Value }
     $est.abiertas = @($j.abiertas | ForEach-Object { $_ } | Where-Object { $_ })
     foreach ($x in $est.abiertas) { foreach ($kv in @{ id = "{0}-{1}" -f $x.estrategia, [int64][double]$x.t_in; pico = 0.0; t_tray = 0; p_tray = -999; sl_pos = 0; tp_pos = 0 }.GetEnumerator()) { if (-not $x.PSObject.Properties[$kv.Key]) { $x | Add-Member -NotePropertyName $kv.Key -NotePropertyValue $kv.Value } } }
+    $est.parejas = @($j.parejas | ForEach-Object { $_ } | Where-Object { $_ })
     if ($j.vistos) { foreach ($p in $j.vistos.PSObject.Properties) { $est.vistos[$p.Name] = [double]$p.Value } }
 }
 # 9/12: la banca se rehace con el libro (trader.csv + abiertas). Antes se perdian posiciones entre corridas y la banca quedaba corrida.
@@ -239,9 +242,40 @@ function Abrir([string]$e, [string]$m, $p, [string]$por) {
     $est.abiertas = @($est.abiertas) + [pscustomobject]@{ estrategia = $e; token = $m; simbolo = $p.simbolo; motivo_entrada = $por; t_senal = $tSen; t_in = $tEnt
         atraso_s = [Math]::Round($tEnt - $tSen, 2); usd = $usd; sol_in = [double]$lam / 1e9; tokens_raw = [string]$q.outAmount
         impacto_pct = [Math]::Round(100 * [double]$q.priceImpactPct, 3); liq = $p.liq; edad_h = [Math]::Round($p.edad_h, 2); t_check = 0; franja = $fr.franja; franja_estado = $fr.estado; id = ("{0}-{1}" -f $e, [int64]$tEnt); sl_pos = $slE; tp_pos = $tpE; pico = 0.0; t_tray = 0; p_tray = -999 }
+    if ($e -ne 'E') { [void]$porParejar.Add(@($est.abiertas)[-1]) }
     "{0}  [{1}] COMPRA {2,-10} {3:0.00} $  ({4})  atraso {5} s" -f (Get-Date).ToString('h:mm:ss tt', $inv), $e, $p.simbolo, $usd, $por, [Math]::Round($tEnt - $tSen, 2)
 }
+# --- 18/12: COMPARACION EMPAREJADA ---
+$fPar = Join-Path $reg 'trader_parejas.csv'
+if (-not (Test-Path $fPar)) { Add-Content $fPar 'par,estrategia,estado,token,simbolo,liq_usd,edad_h,hora_entrada,hora_salida,motivo,resultado_pct,impacto_pct,liq_estrategia,edad_estrategia' -Encoding UTF8 }
+$porParejar = [Collections.ArrayList]::new()
+function FranjaEdad([double]$hs) { if ($hs -le 0.5) { 0 } elseif ($hs -le 2) { 1 } elseif ($hs -le 24) { 2 } elseif ($hs -le 168) { 3 } else { 4 } }
+function MismaFranja([double]$l1, [double]$e1, [double]$l2, [double]$e2) {   # liquidez entre la mitad y el doble (o las 2 en la curva, < $1k) y misma franja de edad
+    (FranjaEdad $e1) -eq (FranjaEdad $e2) -and (($l1 -lt 1000 -and $l2 -lt 1000) -or ($l1 -ge 1000 -and $l2 -ge $l1 / 2 -and $l2 -le 2 * $l1)) }
+function AnotarPareja($z, [string]$estado, [string]$hs, [string]$motivo, $pct) {
+    $fila = @($z.par, $z.estrategia, $estado, $z.token, $z.simbolo, $z.liq, $z.edad_h, (Hora $z.t_in), $hs, $motivo, $pct, $z.impacto_pct, $z.liq_est, $z.edad_est) | ForEach-Object { Limpio $_ }
+    for ($i = 0; $i -lt 5; $i++) { try { Add-Content $fPar ($fila -join ',') -Encoding UTF8; break } catch { Start-Sleep -Milliseconds 200 } } }
+function AbrirPareja($x, $pares) {
+    $z = [pscustomobject]@{ par = $x.id; estrategia = $x.estrategia; token = ''; simbolo = ''; liq = ''; edad_h = ''; t_in = (AhoraS); sol_in = $x.sol_in; tokens_raw = ''; impacto_pct = ''
+        liq_est = $x.liq; edad_est = $x.edad_h; sl_pos = $x.sl_pos; tp_pos = $x.tp_pos; pico = 0.0; t_check = 0; t_tray = 0; p_tray = -999 }
+    if (@($est.abiertas).Count + @($est.parejas).Count -ge 12) { AnotarPareja $z 'sin_cupo' '' '' ''; return }   # las cotizaciones son un cupo compartido
+    $otros = @($est.abiertas | Where-Object { $_.estrategia -eq $x.estrategia }) + @($est.parejas | Where-Object { $_.estrategia -eq $x.estrategia }) | ForEach-Object { $_.token }
+    $cand = @($pares.Keys | Where-Object { $_ -notin $otros -and -not $est.vistos.ContainsKey("$($x.estrategia)|$_") -and (MismaFranja $x.liq $x.edad_h $pares[$_].liq $pares[$_].edad_h) } | Sort-Object { $rnd.Next() } | Select-Object -First 3)
+    foreach ($m in $cand) {
+        if (-not (Seguro $m)) { continue }
+        $q = Cotizar $WSOL $m ([string][int64]([double]$x.sol_in * 1e9)) 1500; if (-not $q) { continue }
+        $z.token = $m; $z.simbolo = $pares[$m].simbolo; $z.liq = $pares[$m].liq; $z.edad_h = [Math]::Round($pares[$m].edad_h, 2); $z.t_in = AhoraS
+        $z.tokens_raw = [string]$q.outAmount; $z.impacto_pct = [Math]::Round(100 * [double]$q.priceImpactPct, 3)
+        $est.parejas = @($est.parejas) + $z
+        "{0}  comparacion: pareja de {1} = {2}" -f (Get-Date).ToString('h:mm:ss tt', $inv), $x.id, $z.simbolo | Out-Host
+        return }
+    AnotarPareja $z 'sin_pareja' '' '' '' }   # nadie seguro en la misma franja
 function Cerrar($x, [string]$motivo, $q) {
+    if ($x.par) {   # pareja: misma cuenta que una estrategia, sin banca
+        if (-not $q) { $q = Cotizar $x.token $WSOL $x.tokens_raw 3000 }
+        if (-not $q -and $motivo -ne 'tiempo') { return $false }
+        $so = if ($q) { [double]$q.outAmount / 1e9 - $RedSol } else { 0 }
+        AnotarPareja $x 'cerrada' (Hora (AhoraS)) $motivo (100 * (($so - $RedSol) / [double]$x.sol_in - 1)); return $true }
     if (-not $q) { $q = Cotizar $x.token $WSOL $x.tokens_raw 3000 }
     $su = SolUsd
     $solOut = if ($q) { [double]$q.outAmount / 1e9 - $RedSol } else { 0 }   # sin cotizacion = no se pudo vender (rug): vale 0
@@ -288,14 +322,15 @@ while ((Get-Date) -lt $fin) {
         }
         # K (18/12): FVG, despues de las demas para no quitarles velas
         foreach ($m in @($pares.Keys)) { $p = $pares[$m]; if ($p.edad_h -ge 24 -and $p.edad_h -ne 999 -and $p.liq -ge 30000 -and $p.pool -and $p.usd -gt 0) { BuscarFVG $m $p } }
-        if ((AhoraS) - $tE -ge 1800) {
+        foreach ($x in @($porParejar)) { try { AbrirPareja $x $pares } catch { "  pareja: error (sigo) $($_.Exception.Message)" } }; $porParejar.Clear()
+        if ((AhoraS) - $tE -ge 7200) {   # 18/12: cada 2 h (antes 30 min): ya tiene 275 y ese cupo lo usan las parejas
             $cand = @($pares.Keys | Where-Object { $pares[$_].liq -ge 5000 })
             if ($cand.Count) { $tE = AhoraS; $m = $cand[$rnd.Next($cand.Count)]; Abrir 'E' $m $pares[$m] 'azar' }
         }
         Guardar
     }
     # 2) Salidas: una posicion por vuelta, cada una ~cada $CadaPos s
-    $ab = @($est.abiertas)
+    $ab = @($est.abiertas) + @($est.parejas)
     if ($ab.Count) {
         $iPos = ($iPos + 1) % $ab.Count; $x = $ab[$iPos]; $ahora = AhoraS
         if ($ahora - [double]$x.t_check -ge $(if ($x.estrategia -like 'K*') { 2 * $CadaPos } else { $CadaPos })) {   # K cada 20 s: las cotizaciones son un cupo compartido
@@ -305,12 +340,12 @@ while ((Get-Date) -lt $fin) {
                 $q = Cotizar $x.token $WSOL $x.tokens_raw 3000
                 if ($q) { $pct = 100 * (([double]$q.outAmount / 1e9 - 2 * $RedSol) / [double]$x.sol_in - 1)
                     if ($pct -gt [double]$x.pico) { $x.pico = [Math]::Round($pct, 2) }
-                    if ($ahora - [double]$x.t_tray -ge 60 -or [Math]::Abs($pct - [double]$x.p_tray) -ge 2) { $x.t_tray = $ahora; $x.p_tray = $pct; try { Add-Content $fTray ("{0},{1},{2}" -f $x.id, [int]($ahora - [double]$x.t_in), [Math]::Round($pct, 2)) -Encoding UTF8 } catch {} }
+                    if ($x.par) {} elseif ($ahora - [double]$x.t_tray -ge 60 -or [Math]::Abs($pct - [double]$x.p_tray) -ge 2) { $x.t_tray = $ahora; $x.p_tray = $pct; try { Add-Content $fTray ("{0},{1},{2}" -f $x.id, [int]($ahora - [double]$x.t_in), [Math]::Round($pct, 2)) -Encoding UTF8 } catch {} }
                     $slx = if ([double]$x.sl_pos -gt 0) { [double]$x.sl_pos } else { $R.sl }
                     if ($pct -le -$slx) { $motivo = 'stop_loss' } elseif ($pct -ge $(if ([double]$x.tp_pos -gt 0) { [double]$x.tp_pos } else { $R.tp })) { $motivo = 'take_profit' }
                     elseif ($R.tr -gt 0 -and [double]$x.pico -ge 20 -and $pct -le [double]$x.pico - $R.tr) { $motivo = 'trailing' } }
             }
-            if ($motivo -and (Cerrar $x $motivo $q)) { $est.abiertas = @($est.abiertas | Where-Object { -not ($_.estrategia -eq $x.estrategia -and $_.token -eq $x.token) }); Guardar }
+            if ($motivo -and (Cerrar $x $motivo $q)) { if ($x.par) { $est.parejas = @($est.parejas | Where-Object { $_.par -ne $x.par }) } else { $est.abiertas = @($est.abiertas | Where-Object { -not ($_.estrategia -eq $x.estrategia -and $_.token -eq $x.token) }) }; Guardar }
         }
     }
     $resto = 1000 - ((Get-Date) - $t0).TotalMilliseconds; if ($resto -gt 0) { Start-Sleep -Milliseconds ([int]$resto) }

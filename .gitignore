@@ -13,6 +13,7 @@
 !tools/prueba_guardar.sh
 !tools/guardar_datos.sh
 !tools/kaiser_fvg.ps1
+!tools/kaiser_parejas.ps1
 !tools/kaiser_copias_validas.ps1
 !tools/kaiser_liquidez_sombra.ps1
 !tools/kaiser_copia.ps1

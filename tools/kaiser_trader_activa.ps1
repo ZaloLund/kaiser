@@ -42,7 +42,7 @@ $cand = foreach ($id in @($t | ForEach-Object { $_.e } | Where-Object { $_ -ne '
     $va = if ($azar.Count) { (Suma ($azar | ForEach-Object { $_.n[$mejor] })) / $azar.Count } else { $null }
     $bq = 0; for ($b = 0; $b -lt 4; $b++) { $i0 = [int][Math]::Floor($b * $n / 4); $i1 = [int][Math]::Floor(($b + 1) * $n / 4) - 1; if ($i1 -ge $i0 -and (Suma $x[$i0..$i1]) -gt 0) { $bq++ } }
     $f = @(); if ($n -lt 50) { $f += "faltan $(50 - $n) operaciones" }; if ($mv -le 0 -or $m2 -le 0) { $f += ("no gana en las 2 mitades ({0:+0.00;-0.00} / {1:+0.00;-0.00} $)" -f $mv, $m2) }
-    if ($m -le 0 -or $null -eq $va -or $m -le $va) { $f += ("promedio {0:+0.00;-0.00} $ por operacion (azar {1:+0.00;-0.00})" -f $m, $va) }; if ($bq -lt 3) { $f += "gana en $bq de 4 bloques" }
+    if ($m -le 0 -or $null -eq $va -or $m -le $va) { $f += ("promedio {0:+0.00;-0.00} $ por operacion (comparacion {1:+0.00;-0.00})" -f $m, $va) }; if ($bq -lt 3) { $f += "gana en $bq de 4 bloques" }
     [pscustomobject]@{ id = $id; salida = $mejor; n = $n; prom = $m; falta = $f } }
 foreach ($x in @($cand | Where-Object { $_.falta.Count -eq 0 })) {
     [void]$act.Add([pscustomobject]@{ id = $x.id; salida = $x.salida; desde = $fecha; revisadas = 0 }); Anota 'ACTIVA' $x.id $x.salida ("paso el gate con {0} operaciones y promedio {1:0.00}" -f $x.n, $x.prom) }

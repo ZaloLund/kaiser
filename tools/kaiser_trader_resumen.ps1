@@ -7,12 +7,12 @@ $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::Curren
 $f = Join-Path $Carpeta 'trader.csv'; $fe = Join-Path $Carpeta 'trader_estado.json'
 $ab = @{}; if (Test-Path $fe) { foreach ($x in ((Get-Content $fe -Raw | ConvertFrom-Json).abiertas | ForEach-Object { $_ } | Where-Object { $_ })) { $ab[$x.estrategia] = 1 + [int]$ab[$x.estrategia] } }
 $c = if (Test-Path $f) { $fs = [IO.FileStream]::new($f, 'Open', 'Read', 'ReadWrite'); $sr = [IO.StreamReader]::new($fs); $t = $sr.ReadToEnd(); $sr.Close(); @($t | ConvertFrom-Csv) } else { @() }
-$nombres = @{ A = 'momentum'; B = 'narrativa'; C = 'consenso'; D = 'rebote'; E = 'control azar'; F = 'graduado'; G = 'sobrevive'; H = 'billetera+arr'; I = 'spring'; J = 'rebote+zona'; K = 'FVG' }
+$nombres = @{ A = 'momentum'; B = 'narrativa'; C = 'consenso'; D = 'rebote'; E = 'comparacion'; F = 'graduado'; G = 'sobrevive'; H = 'billetera+arr'; I = 'spring'; J = 'rebote+zona'; K = 'FVG' }
 # 9/12: variantes del motor que aprende solo (trader_variantes.json) y COSTO EXTRA: «estres» = resultado - $CostoPct % del monto por trade
 $ids = @('A', 'B', 'C', 'D', 'F', 'G', 'H', 'I', 'J', 'K') + @($c | ForEach-Object { $_.estrategia } | Where-Object { $_ -match '^[A-K]\d+$' } | Sort-Object -Unique) + @('E')
 $fv = Join-Path $Carpeta 'trader_variantes.json'; $retir = @(); if (Test-Path $fv) { $jv = Get-Content $fv -Raw | ConvertFrom-Json; $retir = @($jv.retiradas); foreach ($v in @($jv.variantes | Where-Object { $_ })) { $nombres[$v.id] = "var $($v.base) tp$($v.tp)/sl$($v.sl)/$($v.h)h/tr$($v.tr)" } }
 function Estres($fila) { [double]::Parse($fila.resultado_usd, $inv) - $CostoPct / 100 * [double]::Parse($fila.usd, $inv) }
-"KAISER TRADER (plata de mentira, `$40 por estrategia): {0} trades cerrados" -f $c.Count
+"KAISER TRADER (plata de mentira, `$40 por estrategia): {0} trades cerrados" -f @($c | Where-Object { $_.estrategia -ne 'E' }).Count   # 18/12: la comparacion (E) va aparte y no suma
 $rnd = [Random]::new(7); $netoE = $null
 $netoEs = $null
 $filas = foreach ($e in $ids) {
@@ -26,7 +26,7 @@ $filas = foreach ($e in $ids) {
     $ruin = 0
     for ($k = 0; $k -lt $Caminos; $k++) { $b = $Banca; for ($i = 0; $i -lt $Trades; $i++) { $b += $xs[$rnd.Next($n)]; if ($b -lt $Ruina) { $ruin++; break } } }
     if ($e -eq 'E') { $netoE = $m; $netoEs = $es / $n }
-    "  {0} {1,-12} {2,3} trades ({3} abiertas) ganaron {4} perdieron {5} | neto {6:+0.00;-0.00} $ | prom {7:+0.00;-0.00} +-{8:0.00} | estres -{11}% {12:+0.00;-0.00} $ | peor caida {9:0.00} $ | ruina {10:0}%{13}" -f $e, $nombres[$e], $n, [int]$ab[$e], @($xs | Where-Object { $_ -gt 0 }).Count, @($xs | Where-Object { $_ -le 0 }).Count, $sum, $m, (2 * $sd / [Math]::Sqrt($n)), $caida, (100 * $ruin / $Caminos), $CostoPct, $es, $(if ($e -in $retir) { ' RETIRADA' } else { '' })
+    $(if ($e -eq 'E') { "  --- aparte, no es una estrategia ni suma a Kaiser ---`n" }) + "  {0} {1,-12} {2,3} trades ({3} abiertas) ganaron {4} perdieron {5} | neto {6:+0.00;-0.00} $ | prom {7:+0.00;-0.00} +-{8:0.00} | estres -{11}% {12:+0.00;-0.00} $ | peor caida {9:0.00} $ | ruina {10:0}%{13}" -f $e, $nombres[$e], $n, [int]$ab[$e], @($xs | Where-Object { $_ -gt 0 }).Count, @($xs | Where-Object { $_ -le 0 }).Count, $sum, $m, (2 * $sd / [Math]::Sqrt($n)), $caida, (100 * $ruin / $Caminos), $CostoPct, $es, $(if ($e -in $retir) { ' RETIRADA' } else { '' })
 }
 $filas
 # 9/12: GATE ANTI-SOBREAJUSTE. Para creerle a una estrategia tiene que pasar las 4:
@@ -43,10 +43,12 @@ $ok = @(); $gate = foreach ($e in @($ids | Where-Object { $_ -ne 'E' })) {
     $c1 = $n -ge 50; $c2 = $dentro -gt 0 -and $fuera -gt 0; $c3 = ($null -eq $netoEs -or $m -gt $netoEs) -and $m -gt 0; $c4 = $bloq -ge 3
     if ($c1 -and $c2 -and $c3 -and $c4) { $ok += $e }
     $si = { param($v) if ($v) { 'si' } else { 'no' } }
-    "    {0}: 50+ {1} | fuera de muestra {2} ({3:+0.00;-0.00} / {4:+0.00;-0.00} $) | le gana al azar {5} | bloques ganadores {6}/4" -f $e, (& $si $c1), (& $si $c2), $dentro, $fuera, (& $si $c3), $bloq
+    "    {0}: 50+ {1} | fuera de muestra {2} ({3:+0.00;-0.00} / {4:+0.00;-0.00} $) | le gana a la comparacion {5} | bloques ganadores {6}/4" -f $e, (& $si $c1), (& $si $c2), $dentro, $fuera, (& $si $c3), $bloq
 }
-"  veredicto: " + $(if ($ok.Count) { "PASAN " + ($ok -join ', ') + " el gate anti-sobreajuste" } else { 'ninguna todavia (gate: 50+ trades, gana fuera de muestra, le gana al azar y estable en 3 de 4 bloques)' })
+"  veredicto: " + $(if ($ok.Count) { "PASAN " + ($ok -join ', ') + " el gate anti-sobreajuste" } else { 'ninguna todavia (gate: 50+ trades, gana fuera de muestra, le gana a la comparacion y estable en 3 de 4 bloques)' })
 $gate
+# 18/12: comparacion emparejada (solo lee)
+& (Join-Path $PSScriptRoot 'kaiser_parejas.ps1') -Carpeta $Carpeta
 # 18/12: filtro de liquidez en sombra (solo lee)
 & (Join-Path $PSScriptRoot 'kaiser_liquidez_sombra.ps1') -Carpeta $Carpeta
 # 16/12: autonomia (solo lee, no guarda)
