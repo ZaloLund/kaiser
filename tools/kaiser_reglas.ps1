@@ -9,7 +9,8 @@ $reg = if ($Carpeta) { $Carpeta } else { Join-Path $base 'registros' }
 $f = Join-Path $reg 'kaiser_copias.csv'
 if (-not (Test-Path $f)) { 'Todavia no hay copias cerradas.'; return }
 function D($x) { if ("$x" -eq '') { $null } else { [double]::Parse("$x", $inv) } }
-$todas = @(Import-Csv $f | Where-Object { $_.velocidad -eq $Velocidad })
+. (Join-Path $PSScriptRoot 'kaiser_copias_validas.ps1')
+$todas = @(CopiasValidas $f | Where-Object { $_.velocidad -eq $Velocidad })
 $c = @($todas | Where-Object { $_.rc_riesgo -ne '' -and $null -ne $_.rc_riesgo })   # solo las que tienen datos de seguridad
 
 # Reglas (valores iniciales para MEDIR, no son verdad: se ajustan con los datos)

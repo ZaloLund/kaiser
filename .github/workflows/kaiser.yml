@@ -98,12 +98,10 @@ jobs:
           guardar() {
             date '+%Y-%m-%d %H:%M:%S' > datos/registros/latido.txt   # latido: el vigia mira esto para saber si Kaiser sigue vivo
             pwsh -File tools/kaiser_termometro.ps1 -Carpeta datos/registros > /dev/null 2>&1 || true   # numeros agregados para el bot de BTC (termometro)
-            git -C datos add -A registros
-            git -C datos commit -q -m "kaiser $(date '+%Y-%m-%d %H:%M')" || true
-            for i in 1 2 3; do git -C datos push -q && break; git -C datos pull -q --rebase; done
+            bash tools/guardar_datos.sh datos registros "kaiser $(date '+%Y-%m-%d %H:%M')" || true   # 18/12: si otro trabajo guardo primero, ya no se cae
             # termometro por minuto para Zeta (rama publica, solo numeros agregados)
             if [ -d termo/.git ]; then
-              git -C termo add -A && git -C termo commit -q -m "termometro $(date -u +%Y-%m-%dT%H:%M)Z" && for i in 1 2 3; do git -C termo push -q && break; git -C termo pull -q --rebase; done
+              bash tools/guardar_datos.sh termo . "termometro $(date -u +%Y-%m-%dT%H:%M)Z" || true
             fi
             return 0
           }

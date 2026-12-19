@@ -42,6 +42,7 @@ function Precios([string[]]$tokens) {
         foreach ($p in ($pares | ForEach-Object { $_ })) {   # PS 5.1 devuelve el arreglo entero como 1 objeto
             if (-not $p.baseToken) { continue }
             $m = $p.baseToken.address; $liq = [double]$p.liquidity.usd
+            if (-not "$($p.priceNative)" -or -not "$($p.priceUsd)") { continue }   # 18/12: UN par sin precio hacia fallar la vuelta entera (trabada desde el 10/12)
             if ($res.ContainsKey($m) -and $res[$m].Liq -ge $liq) { continue }   # el par con mas liquidez
             $res[$m] = [pscustomobject]@{ Nat = [double]::Parse($p.priceNative, $inv); Usd = [double]::Parse("$($p.priceUsd)", $inv); Quote = $p.quoteToken.address; Liq = $liq; Creado = [double]$p.pairCreatedAt }
         }
@@ -110,7 +111,7 @@ function Cerrar($c, [int64]$t, [double]$precio, [double]$liq, [string]$motivo) {
     $c.estado = 'cerrada'
     Write-Output ("{0}  CIERRA {1,-12} {2,-7} {3,-9} {4,-14} {5}%" -f (Get-Date).ToString('h:mm:ss tt', $inv), $c.nombre, $c.vel, $c.salida, $motivo, (N (100 * $gan / $Tamano) '+0.#;-0.#'))
     # Aviso al celular (ntfy) si una copia de mentira gana +50% (1 por compra copiada, no 6)
-    if ($env:NTFY_TOPIC -and $c.vel -ne 'humano' -and (100 * $gan / $Tamano) -ge 50 -and $script:avisados.Add($c.id)) {
+    if ($env:NTFY_TOPIC -and $motivo -ne 'hueco' -and $c.vel -ne 'humano' -and (100 * $gan / $Tamano) -ge 50 -and $script:avisados.Add($c.id)) {
         try { Invoke-RestMethod "https://ntfy.sh/$($env:NTFY_TOPIC)" -Method Post -TimeoutSec 10 -Headers @{ Title = 'KAISER: copia +50% (plata de mentira)' } `
               -Body ([Text.Encoding]::UTF8.GetBytes(("{0}: {1} {2} cerro {3}% ({4})" -f $c.nombre, $c.vel, $c.salida, (N (100 * $gan / $Tamano) '+0'), $motivo))) | Out-Null } catch {}
     }
@@ -156,17 +157,21 @@ while ((Get-Date) -lt $fin) {
     $vivas = @($copias | Where-Object { $_.estado -ne 'cerrada' })
     if ($vivas.Count) { try {
         $px = Precios @($vivas | ForEach-Object { $_.token })
-        $ya = Ahora
+        $ya = Ahora; $tarde = 0
         foreach ($c in $vivas) {
             $p = $px[$c.token]
             if ($c.estado -eq 'esperando') {
                 if ($ya -lt $c.t_entrar) { continue }
-                if (-not $p) { if ($ya - $c.t_entrar -gt 300) { $c.estado = 'cerrada'; Write-Output "  sin precio 5 min: descarto $($c.id) $($c.vel)" }; continue }
+                if ($ya - $c.t_entrar -gt 300) { $c.estado = 'cerrada'; $tarde++; continue }   # 18/12: entrar 5 min tarde (o sin precio) no es una copia: se descarta
+                if (-not $p) { continue }
                 $c.t_in = $ya; $c.precio_in = $p.Sol; $c.max = $p.Sol; $c.desliz_in = Desliz $p.Liq; $c.estado = 'abierta'
                 Poner $c 'liq_in' $p.Liq; Poner $c 'edad_in' $(if ($p.Creado -gt 0) { ($ya - $p.Creado / 1000) / 60 } else { $null })
                 continue
             }
             if (-not $p) { continue }
+            # 18/12: mas de 15 min sin mirar el precio (corte): esa salida no es real. Queda anotada como «hueco», fuera del calculo
+            $ult = if ($c.t_vista) { [int64]$c.t_vista } else { [int64]$c.t_in }; Poner $c 't_vista' $ya
+            if ($ya - $ult -gt 900) { Cerrar $c $ya $p.Sol $p.Liq 'hueco'; continue }
             if ($p.Sol -gt $c.max) { $c.max = $p.Sol }
             $cambio = 100 * ($p.Sol / $c.precio_in - 1)
             if ($c.salida -eq 'billetera' -and $c.t_vender -gt 0 -and $ya -ge $c.t_vender) { Cerrar $c $ya $p.Sol $p.Liq 'vendio_billetera'; continue }
@@ -178,6 +183,7 @@ while ((Get-Date) -lt $fin) {
         foreach ($tok in @($vivas | ForEach-Object { $_.token } | Select-Object -Unique | Where-Object { -not $seg.ContainsKey($_) } | Select-Object -First 2)) {
             $seg[$tok] = Seguridad $tok
         }
+        if ($tarde) { Write-Output "  descarto $tarde copias que no entraron en 5 min" }
         # limpiar las cerradas del estado
         foreach ($c in @($copias | Where-Object { $_.estado -eq 'cerrada' })) { $copias.Remove($c) }
     } catch { Write-Output "  error (sigo): $($_.Exception.Message)" } }

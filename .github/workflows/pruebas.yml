@@ -11,3 +11,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pwsh -NoProfile -File tools/prueba_tope.ps1
+      - run: pwsh -NoProfile -File tools/prueba_fvg.ps1   # 18/12: estrategia K
+      - run: bash tools/prueba_guardar.sh                 # 18/12: dos trabajos guardando a la vez

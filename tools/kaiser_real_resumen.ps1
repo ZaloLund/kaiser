@@ -32,7 +32,8 @@ if (Test-Path $frs) { & (Join-Path $PSScriptRoot 'kaiser_radar_alerta.ps1') -Car
 # Mismas compras en la copia simulada (normal / sl_tp, precio de DexScreener)
 $fc = Join-Path $Carpeta 'kaiser_copias.csv'
 if ($cer.Count -and (Test-Path $fc)) {
-    $sim = @{}; foreach ($c in (Import-Csv $fc)) { if ($c.velocidad -eq 'normal' -and $c.salida -eq 'sl_tp' -and $c.resultado_pct -ne '') { $sim[$c.id] = D $c.resultado_pct } }
+    . (Join-Path $PSScriptRoot 'kaiser_copias_validas.ps1')
+    $sim = @{}; foreach ($c in (CopiasValidas $fc)) { if ($c.velocidad -eq 'normal' -and $c.salida -eq 'sl_tp' -and $c.resultado_pct -ne '') { $sim[$c.id] = D $c.resultado_pct } }
     $par = @($cer | Where-Object { $sim.ContainsKey($_.id) })
     if ($par.Count) {
         $r = ($par | ForEach-Object { D $_.resultado_pct } | Measure-Object -Average).Average

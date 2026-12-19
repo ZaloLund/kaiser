@@ -17,7 +17,7 @@ function F($x, [string]$f = '+0.0;-0.0') { if ($null -eq $x) { '-' } else { ([do
 
 $radar = @(Import-Csv (Join-Path $reg 'kaiser_radar.csv'))
 $fc = Join-Path $reg 'kaiser_copias.csv'
-$copias = if (Test-Path $fc) { @(Import-Csv $fc | Where-Object { $_.velocidad -ne 'humano' }) } else { @() }
+$copias = if (Test-Path $fc) { @(. (Join-Path $PSScriptRoot 'kaiser_copias_validas.ps1'); CopiasValidas $fc | Where-Object { $_.velocidad -ne 'humano' }) } else { @() }
 if (-not $radar.Count) { 'El radar todavia no anoto nada.'; return }
 
 $filas = foreach ($g in ($radar | Group-Object billetera)) {

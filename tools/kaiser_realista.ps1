@@ -20,7 +20,8 @@ if ($SolUsd -le 0) {
     $SolUsd = [double](Invoke-RestMethod 'https://api.exchange.coinbase.com/products/SOL-USD/ticker' -Headers @{ 'User-Agent' = 'kaiser' } -TimeoutSec 15).price
 }
 $red = $RedSol * $SolUsd                      # costo fijo en $ por operacion (compra o venta)
-$copias = @(Import-Csv (Join-Path $Carpeta 'kaiser_copias.csv') | Where-Object { $_.velocidad -eq $Velocidad -and $_.salida -eq $Salida -and $_.resultado_pct -ne '' })
+. (Join-Path $PSScriptRoot 'kaiser_copias_validas.ps1')
+$copias = @(CopiasValidas (Join-Path $Carpeta 'kaiser_copias.csv') | Where-Object { $_.velocidad -eq $Velocidad -and $_.salida -eq $Salida -and $_.resultado_pct -ne '' })
 # precio al que compro la billetera (radar), para ver si nuestra orden se hubiera llenado
 $radar = @{}
 foreach ($r in (Import-Csv (Join-Path $Carpeta 'kaiser_radar.csv'))) { if ($r.tipo -eq 'COMPRA') { $radar["$($r.billetera)|$($r.token)|$($r.hora_tx)"] = D $r.precio_sol } }

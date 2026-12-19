@@ -69,6 +69,4 @@ jobs:
         if: always()
         run: |
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/datos_key -o IdentitiesOnly=yes"
-          git -C datos add -A listas
-          git -C datos commit -q -m "lista viva $(date '+%Y-%m-%d %H:%M')" || exit 0
-          for i in 1 2 3 4 5; do git -C datos push -q && break; git -C datos pull -q --rebase; done
+          bash tools/guardar_datos.sh datos listas "lista viva $(date '+%Y-%m-%d %H:%M')"

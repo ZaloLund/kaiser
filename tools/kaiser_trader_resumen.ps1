@@ -7,9 +7,9 @@ $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::Curren
 $f = Join-Path $Carpeta 'trader.csv'; $fe = Join-Path $Carpeta 'trader_estado.json'
 $ab = @{}; if (Test-Path $fe) { foreach ($x in ((Get-Content $fe -Raw | ConvertFrom-Json).abiertas | ForEach-Object { $_ } | Where-Object { $_ })) { $ab[$x.estrategia] = 1 + [int]$ab[$x.estrategia] } }
 $c = if (Test-Path $f) { $fs = [IO.FileStream]::new($f, 'Open', 'Read', 'ReadWrite'); $sr = [IO.StreamReader]::new($fs); $t = $sr.ReadToEnd(); $sr.Close(); @($t | ConvertFrom-Csv) } else { @() }
-$nombres = @{ A = 'momentum'; B = 'narrativa'; C = 'consenso'; D = 'rebote'; E = 'control azar'; F = 'graduado'; G = 'sobrevive'; H = 'billetera+arr'; I = 'spring'; J = 'rebote+zona' }
+$nombres = @{ A = 'momentum'; B = 'narrativa'; C = 'consenso'; D = 'rebote'; E = 'control azar'; F = 'graduado'; G = 'sobrevive'; H = 'billetera+arr'; I = 'spring'; J = 'rebote+zona'; K = 'FVG' }
 # 9/12: variantes del motor que aprende solo (trader_variantes.json) y COSTO EXTRA: «estres» = resultado - $CostoPct % del monto por trade
-$ids = @('A', 'B', 'C', 'D', 'F', 'G', 'H', 'I', 'J') + @($c | ForEach-Object { $_.estrategia } | Where-Object { $_ -match '^[A-J]\d+$' } | Sort-Object -Unique) + @('E')
+$ids = @('A', 'B', 'C', 'D', 'F', 'G', 'H', 'I', 'J', 'K') + @($c | ForEach-Object { $_.estrategia } | Where-Object { $_ -match '^[A-K]\d+$' } | Sort-Object -Unique) + @('E')
 $fv = Join-Path $Carpeta 'trader_variantes.json'; $retir = @(); if (Test-Path $fv) { $jv = Get-Content $fv -Raw | ConvertFrom-Json; $retir = @($jv.retiradas); foreach ($v in @($jv.variantes | Where-Object { $_ })) { $nombres[$v.id] = "var $($v.base) tp$($v.tp)/sl$($v.sl)/$($v.h)h/tr$($v.tr)" } }
 function Estres($fila) { [double]::Parse($fila.resultado_usd, $inv) - $CostoPct / 100 * [double]::Parse($fila.usd, $inv) }
 "KAISER TRADER (plata de mentira, `$40 por estrategia): {0} trades cerrados" -f $c.Count
@@ -19,7 +19,7 @@ $filas = foreach ($e in $ids) {
     $xs = @($c | Where-Object estrategia -eq $e | ForEach-Object { [double]::Parse($_.resultado_usd, $inv) })
     $es = (@($c | Where-Object estrategia -eq $e | ForEach-Object { Estres $_ }) | Measure-Object -Sum).Sum
     $n = $xs.Count
-    if (-not $n) { if ($e -match '^[A-J]$' -or $ab[$e]) { "  {0} {1,-12} 0 trades ({2} abiertas)" -f $e, $nombres[$e], [int]$ab[$e] }; continue }
+    if (-not $n) { if ($e -match '^[A-K]$' -or $ab[$e]) { "  {0} {1,-12} 0 trades ({2} abiertas)" -f $e, $nombres[$e], [int]$ab[$e] }; continue }
     $sum = ($xs | Measure-Object -Sum).Sum; $m = $sum / $n
     $sd = if ($n -gt 1) { [Math]::Sqrt((($xs | ForEach-Object { ($_ - $m) * ($_ - $m) }) | Measure-Object -Sum).Sum / ($n - 1)) } else { 0 }
     $acc = $Banca; $pico = $Banca; $caida = 0; foreach ($x in $xs) { $acc += $x; if ($acc -gt $pico) { $pico = $acc }; if ($pico - $acc -gt $caida) { $caida = $pico - $acc } }
@@ -47,5 +47,7 @@ $ok = @(); $gate = foreach ($e in @($ids | Where-Object { $_ -ne 'E' })) {
 }
 "  veredicto: " + $(if ($ok.Count) { "PASAN " + ($ok -join ', ') + " el gate anti-sobreajuste" } else { 'ninguna todavia (gate: 50+ trades, gana fuera de muestra, le gana al azar y estable en 3 de 4 bloques)' })
 $gate
+# 18/12: filtro de liquidez en sombra (solo lee)
+& (Join-Path $PSScriptRoot 'kaiser_liquidez_sombra.ps1') -Carpeta $Carpeta
 # 16/12: autonomia (solo lee, no guarda)
 & (Join-Path $PSScriptRoot 'kaiser_trader_activa.ps1') -Carpeta $Carpeta -SoloVer
