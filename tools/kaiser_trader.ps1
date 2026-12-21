@@ -19,7 +19,7 @@
 # Jupiter al momento de la senal (atraso medido) y vende con cotizaciones reales de venta (TP/SL/tiempo por estrategia).
 # Universo: tokens recientes de DexScreener (perfiles y boosts), los del radar de narrativa y los que compran las billeteras.
 # Registro: trader.csv (una fila por trade cerrado) y trader_estado.json (bancas y abiertas). Resumen: kaiser_trader_resumen.ps1
-param([int]$MaxMinutos = 60, [string]$Carpeta = '', [double]$Banca = 40, [double]$Tope = 4, [int]$MaxCotizMin = 40, [switch]$UsarFranjas,
+param([int]$MaxMinutos = 60, [string]$Carpeta = '', [double]$Banca = 40, [double]$Tope = 4, [int]$MaxCotizMin = 48, [switch]$UsarFranjas,
     [int]$CadaPos = 10, [double]$RedSol = 0.0005)
 $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture; [Threading.Thread]::CurrentThread.CurrentCulture = $inv
@@ -37,6 +37,8 @@ $REGLAS = @{ A = @{ tp = 50; sl = 30; h = 6; tr = 0 }; B = @{ tp = 50; sl = 30; 
 # variantes de la mejor (otro tp/sl/h/tr). Las variantes (ej. «G1») entran con la misma senal que su base y tienen su banca.
 . (Join-Path $PSScriptRoot 'kaiser_fvg.ps1')
 $fVar = Join-Path $reg 'trader_variantes.json'
+. (Join-Path $PSScriptRoot 'kaiser_correcciones.ps1')
+try { CorregirViejas $reg | Out-Host } catch { "  correcciones: error (sigo) $($_.Exception.Message)" | Out-Host }
 & (Join-Path $PSScriptRoot 'kaiser_trader_evolucion.ps1') -Carpeta $reg | Out-Host
 # 16/12: AUTONOMIA en sombra: decide sola que estrategia + salida queda ACTIVA (trader_activa.json). Si falla, el trader sigue igual.
 try { & (Join-Path $PSScriptRoot 'kaiser_trader_activa.ps1') -Carpeta $reg | Out-Host } catch { "  autonomia: error (sigo) $($_.Exception.Message)" | Out-Host }
@@ -61,13 +63,41 @@ function Unix([string]$h) { [DateTimeOffset]::new([datetime]::ParseExact($h, 'yy
 function Limpio($x) { if ($x -is [double] -or $x -is [decimal]) { [Math]::Round([double]$x, 6).ToString($inv) } else { "$x" -replace '[,\r\n]', ' ' } }
 # --- cotizaciones Jupiter con limite ---
 $cotiz = [Collections.Generic.Queue[double]]::new()
-function Cotizar([string]$in, [string]$out, [string]$monto, [int]$bps) {
+# 19/12: 48 por minuto entre cotizaciones y precios en lote (antes 40). Medido: 50 por minuto sin un solo rechazo. -Urgente (venta vencida): hasta 4 mas
+$saludT = @{ max_por_min = 0; limite = 0; fallas = 0; fallas_venta = 0; max_s_sin_mirar = 0.0 }
+function Cotizar([string]$in, [string]$out, [string]$monto, [int]$bps, [switch]$Urgente) {
     $t = AhoraS; while ($cotiz.Count -and $cotiz.Peek() -lt $t - 60) { [void]$cotiz.Dequeue() }
-    if ($cotiz.Count -ge $MaxCotizMin) { return $null }
-    $cotiz.Enqueue($t)
+    if ($cotiz.Count -ge $MaxCotizMin + $(if ($Urgente) { 4 } else { 0 })) { $saludT.limite++; return $null }
+    $cotiz.Enqueue($t); $saludT.max_por_min = [Math]::Max($saludT.max_por_min, $cotiz.Count)
     try { $q = Invoke-RestMethod "https://lite-api.jup.ag/swap/v1/quote?inputMint=$in&outputMint=$out&amount=$monto&slippageBps=$bps" -TimeoutSec 8 -Headers $H; if ($q.outAmount) { return $q } } catch {}
-    $null
+    $saludT.fallas++; $null
 }
+# --- 19/12: PRECIO EN LOTE (Jupiter price v3): 1 pedido cada 6 s mira TODAS las posiciones. Solo sirve para saber si hace falta cotizar:
+# toda venta se decide con una cotizacion real. Medido contra cotizaciones: diferencia mediana 0.04 puntos, 90 % bajo 1.5, maximo 5.4.
+$pxLote = @{}; $tPx = 0; $tPxOk = 0; $tArranque = AhoraS
+function Poner($ob, [string]$k, $v) { $ob | Add-Member -NotePropertyName $k -NotePropertyValue $v -Force }
+function PreciosLote($pos) {
+    $t = AhoraS; if ($t - $script:tPx -lt 6) { return }; $script:tPx = $t
+    while ($cotiz.Count -and $cotiz.Peek() -lt $t - 60) { [void]$cotiz.Dequeue() }; $cotiz.Enqueue($t)
+    try { $ids = @($pos | ForEach-Object { $_.token } | Select-Object -Unique | Select-Object -First 49) + $WSOL
+        $r = Invoke-RestMethod ("https://lite-api.jup.ag/price/v3?ids=" + ($ids -join ',')) -TimeoutSec 6 -Headers $H; $ps = [double]$r.$WSOL.usdPrice
+        if ($ps -gt 0) { $n = @{}; foreach ($m in $ids) { if ($r.$m.usdPrice) { $n[$m] = [double]$r.$m.usdPrice / $ps } }; $script:pxLote = $n; $script:tPxOk = $t } } catch {} }
+function LejosDeVender($x, [double]$slx, [double]$tpx, [double]$trx, [double]$ahora) {   # $true = no hace falta gastar una cotizacion ahora
+    if (-not $x.q_t -or $ahora - [double]$x.q_t -ge 90 -or $ahora - $tPxOk -gt 15 -or -not $pxLote[$x.token] -or -not [double]$x.q_px) { return $false }
+    $ac = (100 + [double]$x.q_pct) * $pxLote[$x.token] / [double]$x.q_px - 100
+    if ([Math]::Abs($ac - [double]$x.q_pct) -ge 2) { return $false }
+    if ($trx -gt 0 -and [Math]::Max([double]$x.pico, $ac) -ge 20 -and $ac -le [double]$x.pico - $trx + [Math]::Min(5, $trx / 2)) { return $false }   # cerca del trailing
+    $ac -gt -$slx + [Math]::Min(8, $slx / 2) -and $ac -lt $tpx - [Math]::Min(8, $tpx / 2) }
+function SoloRutina($x, [double]$slx, [double]$tpx, [double]$trx, [double]$ahora) {   # vencio el repaso de 90 s pero el precio en lote dice que esta lejos
+    if (-not $x.q_t -or $ahora - [double]$x.q_t -ge 150) { return $false }
+    $g = $x.q_t; Poner $x "q_t" $ahora; $r = LejosDeVender $x $slx $tpx $trx $ahora; Poner $x "q_t" $g; $r }
+# salud cada 15 min: cuantos pedidos, cuantas veces falto cupo y cuanto fue lo maximo sin una cotizacion real de una posicion
+$fSaludT = Join-Path $reg 'trader_salud.csv'; $tSaludT = AhoraS
+if (-not (Test-Path $fSaludT)) { Add-Content $fSaludT 'hora,abiertas,parejas,max_pedidos_por_min,veces_sin_cupo,fallas,fallas_al_vencer,max_s_sin_mirar' -Encoding UTF8 }
+function SaludTrader {
+    $script:tSaludT = AhoraS; $s = $saludT
+    try { Add-Content $fSaludT ("{0},{1},{2},{3},{4},{5},{6},{7:0}" -f (Hora (AhoraS)), @($est.abiertas).Count, @($est.parejas).Count, $s.max_por_min, $s.limite, $s.fallas, $s.fallas_venta, $s.max_s_sin_mirar) -Encoding UTF8 } catch {}
+    foreach ($k in @($s.Keys)) { $s[$k] = 0 } }
 $solUsd = 0; $tSol = 0
 function SolUsd { if ((AhoraS) - $script:tSol -gt 60 -or -not $script:solUsd) { try { $script:solUsd = [double](Invoke-RestMethod 'https://api.exchange.coinbase.com/products/SOL-USD/ticker' -Headers $H -TimeoutSec 8).price; $script:tSol = AhoraS } catch {} }; $script:solUsd }
 # --- RugCheck con cache ---
@@ -248,6 +278,9 @@ function Abrir([string]$e, [string]$m, $p, [string]$por) {
 # --- 18/12: COMPARACION EMPAREJADA ---
 $fPar = Join-Path $reg 'trader_parejas.csv'
 if (-not (Test-Path $fPar)) { Add-Content $fPar 'par,estrategia,estado,token,simbolo,liq_usd,edad_h,hora_entrada,hora_salida,motivo,resultado_pct,impacto_pct,liq_estrategia,edad_estrategia' -Encoding UTF8 }
+$CUPO = 30   # 19/12: posiciones abiertas en total para aceptar una pareja (antes 12). Historia de cambios: trader_parejas_cupo.csv
+$fCupo = Join-Path $reg 'trader_parejas_cupo.csv'; if (-not (Test-Path $fCupo)) { Add-Content $fCupo 'fecha,cupo_viejo,cupo_nuevo' -Encoding UTF8 }
+$cupoAnt = @(Import-Csv $fCupo | Select-Object -Last 1).cupo_nuevo; if (-not $cupoAnt) { $cupoAnt = 12 }; if ([int]$cupoAnt -ne $CUPO) { Add-Content $fCupo ("{0},{1},{2}" -f (Hora (AhoraS)), $cupoAnt, $CUPO) -Encoding UTF8 }
 $porParejar = [Collections.ArrayList]::new()
 function FranjaEdad([double]$hs) { if ($hs -le 0.5) { 0 } elseif ($hs -le 2) { 1 } elseif ($hs -le 24) { 2 } elseif ($hs -le 168) { 3 } else { 4 } }
 function MismaFranja([double]$l1, [double]$e1, [double]$l2, [double]$e2) {   # liquidez entre la mitad y el doble (o las 2 en la curva, < $1k) y misma franja de edad
@@ -258,7 +291,7 @@ function AnotarPareja($z, [string]$estado, [string]$hs, [string]$motivo, $pct) {
 function AbrirPareja($x, $pares) {
     $z = [pscustomobject]@{ par = $x.id; estrategia = $x.estrategia; token = ''; simbolo = ''; liq = ''; edad_h = ''; t_in = (AhoraS); sol_in = $x.sol_in; tokens_raw = ''; impacto_pct = ''
         liq_est = $x.liq; edad_est = $x.edad_h; sl_pos = $x.sl_pos; tp_pos = $x.tp_pos; pico = 0.0; t_check = 0; t_tray = 0; p_tray = -999 }
-    if (@($est.abiertas).Count + @($est.parejas).Count -ge 12) { AnotarPareja $z 'sin_cupo' '' '' ''; return }   # las cotizaciones son un cupo compartido
+    if (@($est.abiertas).Count + @($est.parejas).Count -ge $CUPO) { AnotarPareja $z 'sin_cupo' '' '' ''; return }   # las cotizaciones son un cupo compartido
     $otros = @($est.abiertas | Where-Object { $_.estrategia -eq $x.estrategia }) + @($est.parejas | Where-Object { $_.estrategia -eq $x.estrategia }) | ForEach-Object { $_.token }
     $cand = @($pares.Keys | Where-Object { $_ -notin $otros -and -not $est.vistos.ContainsKey("$($x.estrategia)|$_") -and (MismaFranja $x.liq $x.edad_h $pares[$_].liq $pares[$_].edad_h) } | Sort-Object { $rnd.Next() } | Select-Object -First 3)
     foreach ($m in $cand) {
@@ -272,14 +305,16 @@ function AbrirPareja($x, $pares) {
     AnotarPareja $z 'sin_pareja' '' '' '' }   # nadie seguro en la misma franja
 function Cerrar($x, [string]$motivo, $q) {
     if ($x.par) {   # pareja: misma cuenta que una estrategia, sin banca
-        if (-not $q) { $q = Cotizar $x.token $WSOL $x.tokens_raw 3000 }
-        if (-not $q -and $motivo -ne 'tiempo') { return $false }
+        if (-not $q -and $motivo -ne 'sin_cotizacion') { $q = Cotizar $x.token $WSOL $x.tokens_raw 3000 }
+        if (-not $q -and $motivo -ne 'sin_cotizacion') { return $false }
+        if (-not $q) { $vi = [double]$x.q_pct; AnotarCorreccion $reg "P|$($x.par)" 'pareja' 'nueva' (100 * ((0 - $RedSol) / [double]$x.sol_in - 1)) $vi ($vi / 100 * [double]$x.sol_in * (SolUsd)) (Hora (AhoraS)) }
         $so = if ($q) { [double]$q.outAmount / 1e9 - $RedSol } else { 0 }
         AnotarPareja $x 'cerrada' (Hora (AhoraS)) $motivo (100 * (($so - $RedSol) / [double]$x.sol_in - 1)); return $true }
-    if (-not $q) { $q = Cotizar $x.token $WSOL $x.tokens_raw 3000 }
+    if (-not $q -and $motivo -ne 'sin_cotizacion') { $q = Cotizar $x.token $WSOL $x.tokens_raw 3000 }
     $su = SolUsd
     $solOut = if ($q) { [double]$q.outAmount / 1e9 - $RedSol } else { 0 }   # sin cotizacion = no se pudo vender (rug): vale 0
-    if (-not $q -and $motivo -ne 'tiempo') { return $false }
+    if (-not $q -and $motivo -ne 'sin_cotizacion') { return $false }
+    if (-not $q) { $vi = [double]$x.q_pct; AnotarCorreccion $reg $x.id 'trader' 'nueva' (100 * ((0 - $RedSol) / [double]$x.sol_in - 1)) $vi ($vi / 100 * [double]$x.sol_in * $su) (Hora (AhoraS)) }   # 19/12: el -100 % queda y el ultimo precio visto va aparte
     $resUsd = ($solOut - [double]$x.sol_in - $RedSol) * $su
     $est.bancas[$x.estrategia] += $solOut * $su
     $est.vistos["$($x.estrategia)|$($x.token)"] = AhoraS
@@ -329,25 +364,49 @@ while ((Get-Date) -lt $fin) {
         }
         Guardar
     }
-    # 2) Salidas: una posicion por vuelta, cada una ~cada $CadaPos s
+    # 2) Salidas: cada posicion se mira con el precio en lote; se cotiza de a una por vuelta, la que lo necesite, como mucho cada $CadaPos s
     $ab = @($est.abiertas) + @($est.parejas)
-    if ($ab.Count) {
-        $iPos = ($iPos + 1) % $ab.Count; $x = $ab[$iPos]; $ahora = AhoraS
-        if ($ahora - [double]$x.t_check -ge $(if ($x.estrategia -like 'K*') { 2 * $CadaPos } else { $CadaPos })) {   # K cada 20 s: las cotizaciones son un cupo compartido
-            $x.t_check = $ahora; $R = $REGLAS[$x.estrategia]; $motivo = $null; $q = $null
-            if ($ahora - [double]$x.t_in -ge $R.h * 3600) { $motivo = 'tiempo' }
+    if ($ab.Count) { PreciosLote $ab }
+    # 20/12 TURNOS: primero las vencidas, despues las que estan cerca de vender y al final el repaso de rutina (cada 90 s, dejando 8 pedidos
+    # libres). Dentro de cada grupo, la que hace mas que no se cotiza. Sin cupo nadie pierde su turno (antes quedaba al azar: hasta 264 s).
+    $ahora = AhoraS; while ($cotiz.Count -and $cotiz.Peek() -lt $ahora - 60) { [void]$cotiz.Dequeue() }
+    $cola = @(foreach ($x in $ab) {
+            $R = $REGLAS[$x.estrategia]; $vence = $ahora - [double]$x.t_in -ge $R.h * 3600; $g = 0
+            if ($cotiz.Count -ge $MaxCotizMin + $(if ($vence) { 4 } else { 0 })) { continue }
+            if (-not $vence) { $slx = if ([double]$x.sl_pos -gt 0) { [double]$x.sl_pos } else { $R.sl }; $tpx = if ([double]$x.tp_pos -gt 0) { [double]$x.tp_pos } else { $R.tp }
+                if (LejosDeVender $x $slx $tpx $R.tr $ahora) { continue }
+                $g = if (SoloRutina $x $slx $tpx $R.tr $ahora) { 2 } else { 1 }
+                if ($g -eq 2 -and $cotiz.Count -ge $MaxCotizMin - 8) { continue } }
+            [pscustomobject]@{ g = $g; q = [double]$x.q_t; x = $x }
+        }) | Sort-Object g, q
+    foreach ($cc in $cola) {
+        $x = $cc.x; $ahora = AhoraS
+        if ($ahora - [double]$x.t_check -lt $(if ($x.estrategia -like 'K*') { 2 * $CadaPos } else { $CadaPos })) { continue }   # K cada 20 s
+        $R = $REGLAS[$x.estrategia]; $motivo = $null; $q = $null
+        if ($ahora - [double]$x.t_in -ge $R.h * 3600) {   # 19/12: se acabo el tiempo: vende con la PRIMERA cotizacion real; reintenta 10 min antes de darla por perdida
+            $x.t_check = $ahora; $q = Cotizar $x.token $WSOL $x.tokens_raw 3000 -Urgente
+            if ($q) { $motivo = 'tiempo' }
             else {
-                $q = Cotizar $x.token $WSOL $x.tokens_raw 3000
-                if ($q) { $pct = 100 * (([double]$q.outAmount / 1e9 - 2 * $RedSol) / [double]$x.sol_in - 1)
-                    if ($pct -gt [double]$x.pico) { $x.pico = [Math]::Round($pct, 2) }
-                    if ($x.par) {} elseif ($ahora - [double]$x.t_tray -ge 60 -or [Math]::Abs($pct - [double]$x.p_tray) -ge 2) { $x.t_tray = $ahora; $x.p_tray = $pct; try { Add-Content $fTray ("{0},{1},{2}" -f $x.id, [int]($ahora - [double]$x.t_in), [Math]::Round($pct, 2)) -Encoding UTF8 } catch {} }
-                    $slx = if ([double]$x.sl_pos -gt 0) { [double]$x.sl_pos } else { $R.sl }
-                    if ($pct -le -$slx) { $motivo = 'stop_loss' } elseif ($pct -ge $(if ([double]$x.tp_pos -gt 0) { [double]$x.tp_pos } else { $R.tp })) { $motivo = 'take_profit' }
-                    elseif ($R.tr -gt 0 -and [double]$x.pico -ge 20 -and $pct -le [double]$x.pico - $R.tr) { $motivo = 'trailing' } }
+                if (-not $x.t_sinq) { Poner $x 't_sinq' $ahora; Poner $x 'n_sinq' 0 }
+                $x.n_sinq = [int]$x.n_sinq + 1; $saludT.fallas_venta++
+                if ($ahora - [double]$x.t_sinq -ge 600 -and $x.n_sinq -ge 10) { $motivo = 'sin_cotizacion' }
             }
-            if ($motivo -and (Cerrar $x $motivo $q)) { if ($x.par) { $est.parejas = @($est.parejas | Where-Object { $_.par -ne $x.par }) } else { $est.abiertas = @($est.abiertas | Where-Object { -not ($_.estrategia -eq $x.estrategia -and $_.token -eq $x.token) }) }; Guardar }
         }
+        else {
+            $slx = if ([double]$x.sl_pos -gt 0) { [double]$x.sl_pos } else { $R.sl }; $tpx = if ([double]$x.tp_pos -gt 0) { [double]$x.tp_pos } else { $R.tp }
+            $x.t_check = $ahora; $q = Cotizar $x.token $WSOL $x.tokens_raw 3000
+            if ($q) { $pct = 100 * (([double]$q.outAmount / 1e9 - 2 * $RedSol) / [double]$x.sol_in - 1)
+                if ([double]$x.q_t -ge $tArranque) { $saludT.max_s_sin_mirar = [Math]::Max($saludT.max_s_sin_mirar, $ahora - [double]$x.q_t) }
+                Poner $x 'q_t' $ahora; Poner $x 'q_pct' ([Math]::Round($pct, 4)); Poner $x 'q_px' ([double]$pxLote[$x.token])
+                if ($pct -gt [double]$x.pico) { $x.pico = [Math]::Round($pct, 2) }
+                if ($x.par) {} elseif ($ahora - [double]$x.t_tray -ge 60 -or [Math]::Abs($pct - [double]$x.p_tray) -ge 2) { $x.t_tray = $ahora; $x.p_tray = $pct; try { Add-Content $fTray ("{0},{1},{2}" -f $x.id, [int]($ahora - [double]$x.t_in), [Math]::Round($pct, 2)) -Encoding UTF8 } catch {} }
+                if ($pct -le -$slx) { $motivo = 'stop_loss' } elseif ($pct -ge $tpx) { $motivo = 'take_profit' }
+                elseif ($R.tr -gt 0 -and [double]$x.pico -ge 20 -and $pct -le [double]$x.pico - $R.tr) { $motivo = 'trailing' } }
+        }
+        if ($motivo -and (Cerrar $x $motivo $q)) { if ($x.par) { $est.parejas = @($est.parejas | Where-Object { $_.par -ne $x.par }) } else { $est.abiertas = @($est.abiertas | Where-Object { -not ($_.estrategia -eq $x.estrategia -and $_.token -eq $x.token) }) }; Guardar }
+        break
     }
+    if ((AhoraS) - $tSaludT -ge 900) { SaludTrader }
     $resto = 1000 - ((Get-Date) - $t0).TotalMilliseconds; if ($resto -gt 0) { Start-Sleep -Milliseconds ([int]$resto) }
 }
 Guardar

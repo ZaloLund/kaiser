@@ -12,7 +12,8 @@
 param([int]$MaxMinutos = 60, [string]$Carpeta = '', [double]$Banca = 40, [double]$Tope = 4, [double]$Tolerancia = 15,
     [double]$StopLoss = 30, [double]$TakeProfit = 50, [double]$MaxHoras = 24, [double]$RedSol = 0.0005,
     [double]$Aterrizaje = 0, [int]$CadaPos = 5, [int]$MaxCotizMin = 50,
-    [double]$MinSolBilletera = 0, [int]$MaxPorBilletera = 0, [switch]$UsarFranjas,
+    [double]$MinSolBilletera = 0, [int]$MaxPorBilletera = 0, [switch]$UsarFranjas, [switch]$PausarEntradas,   # 20/12 PausarEntradas: no abre copias nuevas (estado "pausada"); las abiertas cierran con sus reglas
+   
     [int]$TrabadaMin = 10, [int]$MinIntentos = 5, [double]$MinSinRutaMin = 30, [double]$SaludMin = 5, [double]$MaxAtraso = 10)   # 15/12: ver VIGILANCIA. # 7/12 Zalo dijo SI: en la nube van 1 SOL y 2 (ver kaiser.yml)
 $ErrorActionPreference = 'Stop'
 Set-Variable -Name TOPE_FIJO -Value $Tope -Option Constant   # 16/12: copia intocable del tope por copia; si algo pisa $Tope, la compra no sale
@@ -176,6 +177,7 @@ while ((Get-Date) -lt $finT) {
             if ($MaxPorBilletera -gt 0 -and @($est.abiertas | Where-Object { $_.billetera -eq $r.billetera }).Count -ge $MaxPorBilletera) { $base1.estado = 'tope_billetera'; Linea $base1; continue }
             $w = $est.billeteras[$r.billetera]
             if ($w -and $w.n -ge 5 -and $w.usd -lt 0) { $base1.estado = 'billetera_mala'; Linea $base1; continue }
+            if ($PausarEntradas) { $base1.estado = 'pausada'; Linea $base1; continue }   # 20/12: sin plata; el resultado de cada compra lo sigue midiendo kaiser_copia.ps1
             $su = SolUsd; if (-not $su) { continue }
             $usd = [Math]::Min($Tope, $est.libre - 2 * $RedSol * $su)
             $fr = EstadoFranja; if ($UsarFranjas -and $fr.estado -eq 'mala') { $usd = [Math]::Min($usd, $Tope / 2) }

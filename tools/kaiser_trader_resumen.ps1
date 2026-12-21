@@ -15,7 +15,14 @@ function Estres($fila) { [double]::Parse($fila.resultado_usd, $inv) - $CostoPct 
 "KAISER TRADER (plata de mentira, `$40 por estrategia): {0} trades cerrados" -f @($c | Where-Object { $_.estrategia -ne 'E' }).Count   # 18/12: la comparacion (E) va aparte y no suma
 $rnd = [Random]::new(7); $netoE = $null
 $netoEs = $null
+. (Join-Path $PSScriptRoot 'kaiser_correcciones.ps1'); $corr = LeerCorrecciones $Carpeta
+function DosNumeros($e) {   # 19/12: ventas sin cotizacion: ademas del -100 %, el promedio con el ultimo precio visto
+    $g = @($c | Where-Object estrategia -eq $e); $k = @($g | Where-Object { $_.id -and $corr.ContainsKey($_.id) }).Count; if (-not $k) { return '' }
+    $p1 = ($g | ForEach-Object { [double]::Parse($_.resultado_pct, $inv) } | Measure-Object -Average).Average
+    $p2 = ($g | ForEach-Object { if ($_.id -and $corr.ContainsKey($_.id)) { $corr[$_.id].pct } else { [double]::Parse($_.resultado_pct, $inv) } } | Measure-Object -Average).Average
+    " | {0} sin cotizacion: prom {1:+0.0;-0.0} % con -100 %, {2:+0.0;-0.0} % con el ultimo precio visto" -f $k, $p1, $p2 }
 $filas = foreach ($e in $ids) {
+    $dos = DosNumeros $e
     $xs = @($c | Where-Object estrategia -eq $e | ForEach-Object { [double]::Parse($_.resultado_usd, $inv) })
     $es = (@($c | Where-Object estrategia -eq $e | ForEach-Object { Estres $_ }) | Measure-Object -Sum).Sum
     $n = $xs.Count
@@ -27,6 +34,7 @@ $filas = foreach ($e in $ids) {
     for ($k = 0; $k -lt $Caminos; $k++) { $b = $Banca; for ($i = 0; $i -lt $Trades; $i++) { $b += $xs[$rnd.Next($n)]; if ($b -lt $Ruina) { $ruin++; break } } }
     if ($e -eq 'E') { $netoE = $m; $netoEs = $es / $n }
     $(if ($e -eq 'E') { "  --- aparte, no es una estrategia ni suma a Kaiser ---`n" }) + "  {0} {1,-12} {2,3} trades ({3} abiertas) ganaron {4} perdieron {5} | neto {6:+0.00;-0.00} $ | prom {7:+0.00;-0.00} +-{8:0.00} | estres -{11}% {12:+0.00;-0.00} $ | peor caida {9:0.00} $ | ruina {10:0}%{13}" -f $e, $nombres[$e], $n, [int]$ab[$e], @($xs | Where-Object { $_ -gt 0 }).Count, @($xs | Where-Object { $_ -le 0 }).Count, $sum, $m, (2 * $sd / [Math]::Sqrt($n)), $caida, (100 * $ruin / $Caminos), $CostoPct, $es, $(if ($e -in $retir) { ' RETIRADA' } else { '' })
+    if ($dos) { "     $dos" }
 }
 $filas
 # 9/12: GATE ANTI-SOBREAJUSTE. Para creerle a una estrategia tiene que pasar las 4:
