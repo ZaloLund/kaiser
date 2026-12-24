@@ -46,6 +46,7 @@ $VAR = @(); $RETIRADAS = @()
 if (Test-Path $fVar) { $jv = Get-Content $fVar -Raw | ConvertFrom-Json; $RETIRADAS = @($jv.retiradas | Where-Object { $_ })
     foreach ($v in @($jv.variantes | Where-Object { $_ })) { $REGLAS[$v.id] = @{ tp = [double]$v.tp; sl = [double]$v.sl; h = [double]$v.h; tr = [double]$v.tr }; if ($v.activa) { $VAR += $v } } }
 $fTray = Join-Path $reg 'trader_trayecto.csv'; if (-not (Test-Path $fTray)) { Add-Content $fTray 'id,seg,pct' -Encoding UTF8 }
+$fSom = Join-Path $reg 'trader_sombra_1r.csv'; if (-not (Test-Path $fSom)) { Add-Content $fSom 'id,estrategia,hora_entrada,hora_salida,motivo,real_pct,sombra_pct,sombra_cerro,completa' -Encoding UTF8 }   # 23/12: stop que persigue a 1R, SOLO anotado (no vende)
 $CAB = 'estrategia,token,simbolo,motivo_entrada,hora_senal,hora_entrada,atraso_s,usd,sol_in,impacto_pct,liq_usd,edad_h,hora_salida,motivo,sol_out,resultado_usd,resultado_pct,sol_usd,banca_libre,franja,franja_estado,id,pico_pct'
 if (-not (Test-Path $fOut)) { Add-Content $fOut $CAB -Encoding UTF8 }
 else { $lin = [IO.File]::ReadAllLines($fOut); if ($lin.Count -and $lin[0].Trim([char]0xFEFF) -ne $CAB) { $lin[0] = $CAB; [IO.File]::WriteAllLines($fOut, $lin, [Text.UTF8Encoding]::new($false)) } }
@@ -271,7 +272,7 @@ function Abrir([string]$e, [string]$m, $p, [string]$por) {
     $est.bancas[$e] -= ($usd + $RedSol * $su)
     $est.abiertas = @($est.abiertas) + [pscustomobject]@{ estrategia = $e; token = $m; simbolo = $p.simbolo; motivo_entrada = $por; t_senal = $tSen; t_in = $tEnt
         atraso_s = [Math]::Round($tEnt - $tSen, 2); usd = $usd; sol_in = [double]$lam / 1e9; tokens_raw = [string]$q.outAmount
-        impacto_pct = [Math]::Round(100 * [double]$q.priceImpactPct, 3); liq = $p.liq; edad_h = [Math]::Round($p.edad_h, 2); t_check = 0; franja = $fr.franja; franja_estado = $fr.estado; id = ("{0}-{1}" -f $e, [int64]$tEnt); sl_pos = $slE; tp_pos = $tpE; pico = 0.0; t_tray = 0; p_tray = -999 }
+        impacto_pct = [Math]::Round(100 * [double]$q.priceImpactPct, 3); liq = $p.liq; edad_h = [Math]::Round($p.edad_h, 2); t_check = 0; franja = $fr.franja; franja_estado = $fr.estado; id = ("{0}-{1}" -f $e, [int64]$tEnt); sl_pos = $slE; tp_pos = $tpE; pico = 0.0; t_tray = 0; p_tray = -999; s_ini = 1 }
     if ($e -ne 'E') { [void]$porParejar.Add(@($est.abiertas)[-1]) }
     "{0}  [{1}] COMPRA {2,-10} {3:0.00} $  ({4})  atraso {5} s" -f (Get-Date).ToString('h:mm:ss tt', $inv), $e, $p.simbolo, $usd, $por, [Math]::Round($tEnt - $tSen, 2)
 }
@@ -322,6 +323,8 @@ function Cerrar($x, [string]$motivo, $q) {
     $fila = @($x.estrategia, $x.token, $x.simbolo, $x.motivo_entrada, (Hora $x.t_senal), (Hora $x.t_in), $x.atraso_s, $x.usd, $x.sol_in, $x.impacto_pct, $x.liq, $x.edad_h,
         (Hora (AhoraS)), $motivo, $solOut, $resUsd, (100 * (($solOut - $RedSol) / [double]$x.sol_in - 1)), $su, $est.bancas[$x.estrategia], $x.franja, $x.franja_estado, $x.id, $x.pico) | ForEach-Object { Limpio $_ }
     for ($i = 0; $i -lt 5; $i++) { try { Add-Content $fOut ($fila -join ',') -Encoding UTF8; break } catch { Start-Sleep -Milliseconds 200 } }
+    try { $rp = 100 * (($solOut - $RedSol) / [double]$x.sol_in - 1); $sc = $null -ne $x.s_pct; $sp = if ($sc) { [double]$x.s_pct } else { $rp }
+        Add-Content $fSom ((@($x.id, $x.estrategia, (Hora $x.t_in), (Hora (AhoraS)), $motivo, [Math]::Round($rp, 4), [Math]::Round($sp, 4), [int]$sc, [int][bool]$x.s_ini) | ForEach-Object { Limpio $_ }) -join ',') -Encoding UTF8 } catch {}   # 23/12: sombra 1R
     $tf = AhoraS; [void]$cierres[$x.estrategia].Add(@{ t = $tf; r = $resUsd; dia = (DiaLA $tf); diaIn = (DiaLA ([double]$x.t_in)) })
     "{0}  [{1}] CIERRA {2,-10} {3,-11} {4,6:+0.00;-0.00} $  banca {5:0.00} $" -f (Get-Date).ToString('h:mm:ss tt', $inv), $x.estrategia, $x.simbolo, $motivo, $resUsd, $est.bancas[$x.estrategia]
     $true
@@ -400,6 +403,7 @@ while ((Get-Date) -lt $fin) {
                 Poner $x 'q_t' $ahora; Poner $x 'q_pct' ([Math]::Round($pct, 4)); Poner $x 'q_px' ([double]$pxLote[$x.token])
                 if ($pct -gt [double]$x.pico) { $x.pico = [Math]::Round($pct, 2) }
                 if ($x.par) {} elseif ($ahora - [double]$x.t_tray -ge 60 -or [Math]::Abs($pct - [double]$x.p_tray) -ge 2) { $x.t_tray = $ahora; $x.p_tray = $pct; try { Add-Content $fTray ("{0},{1},{2}" -f $x.id, [int]($ahora - [double]$x.t_in), [Math]::Round($pct, 2)) -Encoding UTF8 } catch {} }
+                if (-not $x.par -and $x.s_ini -and $null -eq $x.s_pct -and $pct -le [Math]::Max([double]$x.pico, 0) - $slx) { Poner $x 's_pct' ([Math]::Round($pct, 4)) }   # 23/12: sombra 1R, solo se anota
                 if ($pct -le -$slx) { $motivo = 'stop_loss' } elseif ($pct -ge $tpx) { $motivo = 'take_profit' }
                 elseif ($R.tr -gt 0 -and [double]$x.pico -ge 20 -and $pct -le [double]$x.pico - $R.tr) { $motivo = 'trailing' } }
         }
