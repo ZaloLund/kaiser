@@ -1,12 +1,12 @@
 {
-  "hora_utc": "2026-12-31T03:44:00Z",
-  "btc": 50998.08,
+  "hora_utc": "2026-12-31T03:59:00Z",
+  "btc": 51078.79,
   "sugerencia": "Up",
-  "confianza": 82,
-  "puntaje": 5.37,
-  "ventana_inicio_utc": "2026-12-31T03:30:00Z",
-  "ventana_apertura": 50803.06,
-  "dist_apertura_pct": 0.384,
+  "confianza": 74,
+  "puntaje": 3.93,
+  "ventana_inicio_utc": "2026-12-31T03:45:00Z",
+  "ventana_apertura": 50999.99,
+  "dist_apertura_pct": 0.155,
   "min_en_ventana": 14.0,
   "tend_1h": "up",
   "tend_15m": "up",
@@ -16,9 +16,9 @@
   "ruptura_15m": "",
   "ruptura_5m": "",
   "vela_5m": "",
-  "vol_5m_x": 0.51,
+  "vol_5m_x": 1.08,
   "fvg": "bajista",
-  "zona": "",
+  "zona": "resistencia_ya_tocada",
   "contexto": "",
-  "motivo": "tend1h(+1.0); tend15m(+1.0); tend5m(+0.5); tend1m(+0.5); FVG_bajista(-0.5); vs_apertura_ventana(+2.9)"
+  "motivo": "tend1h(+1.0); tend15m(+1.0); tend5m(+0.5); tend1m(+0.5); FVG_bajista(-0.5); vs_apertura_ventana(+1.4)"
 }
